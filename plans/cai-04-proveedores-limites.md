@@ -1,6 +1,6 @@
 # CAI-04 — Proveedores, plantillas y límites de ejecución
 
-**Estado:** plan, no implementado
+**Estado:** implementado y verificado (`done`); adaptador real de `lingo-ai` diferido. Véase `docs/constitution/providers.md`.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §6.3–6.4, §13.3 y §17; ADR-0001
 
