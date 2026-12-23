@@ -476,11 +476,22 @@ class Candidate:
     diagnostics: tuple[str, ...] = ()
     status: CandidateStatus = CandidateStatus.PROPOSED
     schema_version: str = SCHEMA_VERSION
+    suggested_scope: str | None = None
+    conditions: tuple[str, ...] = ()
+    exceptions: tuple[str, ...] = ()
+    doubts: tuple[str, ...] = ()
 
     RECORD_TYPE: ClassVar[str] = "candidate"
 
     def __post_init__(self) -> None:
-        require_schema_version(self.schema_version)
+        if self.schema_version not in (SCHEMA_VERSION, "1.1") or type(self.schema_version) is not str:
+            require_schema_version(self.schema_version)
+        if self.schema_version == SCHEMA_VERSION and (self.suggested_scope is not None or self.conditions or self.exceptions or self.doubts):
+            raise_validation_error(DiagnosticCode.INVALID_VALUE, "candidate 1.0 cannot contain 1.1 fields", field="schema_version")
+        require_optional_text(self.suggested_scope, "suggested_scope")
+        for name in ("conditions", "exceptions", "doubts"):
+            for index, item in enumerate(require_tuple(getattr(self, name), name)):
+                require_text(item, f"{name}[{index}]")
         require_id(self.candidate_id, "candidate_id")
         require_id(self.project_id, "project_id")
         require_instance(self.origin, Origin, "origin")
@@ -497,7 +508,7 @@ class Candidate:
         require_enum(self.status, CandidateStatus, "status")
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result = {
             "record_type": self.RECORD_TYPE,
             "schema_version": self.schema_version,
             "candidate_id": self.candidate_id,
@@ -516,11 +527,18 @@ class Candidate:
             "diagnostics": list(self.diagnostics),
             "status": self.status.value,
         }
+        if self.schema_version == "1.1":
+            result.update(suggested_scope=self.suggested_scope, conditions=list(self.conditions), exceptions=list(self.exceptions), doubts=list(self.doubts))
+        return result
 
     @classmethod
     def from_dict(cls, data: object) -> Candidate:
         mapping = ensure_mapping(data)
-        ensure_exact_fields(mapping, field_names(cls))
+        version = json_str(mapping.get("schema_version"), "schema_version")
+        if version not in (SCHEMA_VERSION, "1.1"):
+            require_schema_version(version)
+        new_fields = frozenset(("suggested_scope", "conditions", "exceptions", "doubts"))
+        ensure_exact_fields(mapping, field_names(cls) if version == "1.1" else field_names(cls) - new_fields)
         check_record_type(mapping, cls.RECORD_TYPE)
         raw_type = json_optional_str(mapping["suggested_type"], "suggested_type")
         raw_modality = json_optional_str(
@@ -553,6 +571,8 @@ class Candidate:
             rationale=json_optional_str(mapping["rationale"], "rationale"),
             diagnostics=diagnostics,
             status=json_enum(mapping["status"], CandidateStatus, "status"),
+            suggested_scope=json_optional_str(mapping["suggested_scope"], "suggested_scope") if version == "1.1" else None,
+            **{name: tuple(json_str(item, f"{name}[{index}]") for index, item in enumerate(json_list(mapping[name], name))) if version == "1.1" else () for name in ("conditions", "exceptions", "doubts")},
         )
 
 

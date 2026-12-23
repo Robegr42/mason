@@ -191,3 +191,7 @@ Desde `mason.contracts` se exponen las primitivas canónicas y los cuatro contra
 - `mason.contracts` no importa `mason.constitution` ni `mason.data`; las pruebas de importación comprueban que `mason.constitution` y `mason.contracts` no cargan `torch`, `transformers`, `peft`, `llama_cpp`, `unsloth` ni `mason.cli`.
 - El contrato con `DocumentIR` y la verificación textual exacta se adaptarán en CAI-03; cualquier ampliación de `mason.contracts` debe mantener la compatibilidad y no duplicar tipos.
 - Quedan abiertos los asuntos registrados en ADR-0001: evaluación de persistencia (CAI-02), proveedores/`lingo-ai` (CAI-04), Task API/YAML común, política de autoridad/roles y empaquetado global.
+
+### Candidate 1.1 (CAI-05)
+
+`Candidate` admite opcionalmente la versión `1.1`, con `suggested_scope` (texto o null), y listas de texto `conditions`, `exceptions` y `doubts`. La versión predeterminada sigue siendo `1.0`: sus campos y representación canónica no cambian. Los lectores actualizados aceptan ambas versiones y rechazan campos inesperados y versiones desconocidas; los lectores antiguos no aceptarán `1.1`. SQLite almacena los registros como JSON y no necesita una migración física para estos campos. CAI-05 usa estos campos para propuestas explícitas. CAI-06 añade entidades separadas `EvidenceAssessment` y `GapSuggestion`, con migración física versión 2; la verificación semántica sigue siendo provisional y no modifica el estado del candidato. Ver `docs/constitution/verification.md`.
