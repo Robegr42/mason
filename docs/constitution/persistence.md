@@ -1,0 +1,134 @@
+# Persistencia local y RunStore (CAI-02)
+
+- **Implementación:** `mason/constitution/persistence/`
+- **Decisión de backend:** `docs/constitution/adr/0002-constitutional-persistence.md`
+- **Contrato de entidades:** `docs/constitution/core-schema-v1.md`
+
+La persistencia constitucional es local y usa solo `sqlite3` de la biblioteca estándar. Un archivo SQLite (o `:memory:`) es la fuente de verdad de proyectos, entidades del núcleo, entidades contractuales documentales, eventos y runs. El núcleo de CAI-01 no depende de este paquete.
+
+## API pública
+
+Importar desde `mason.constitution.persistence`:
+
+```python
+from mason.constitution.persistence import (
+    EntityBatch,
+    PersistenceError,
+    PersistenceErrorCode,
+    RunCreate,
+    RunOutputRef,
+    RunStatus,
+    RunUsage,
+    SQLiteStore,
+)
+```
+
+`SQLiteStore` implementa los puertos `ConstitutionRepository`, `RunStore` y `PersistenceStore`. Se puede usar como contexto (`with SQLiteStore(path) as store:`) o cerrando explícitamente con `close()`. Un `clock` opcional permite timestamps deterministas en pruebas.
+
+### Proyectos y estado
+
+- `create_project(project)` crea el proyecto con revisión `1` y un evento `create`. Falla con `PROJECT_ALREADY_EXISTS` si el ID existe.
+- `get_project(project_id)`, `list_projects()`.
+- `get_state(project_id)` devuelve `RepositoryState(project_id, revision, digest_sha256)`. El digest cubre el proyecto, la revisión y los digests de todas las entidades del proyecto, de forma determinista.
+- `load_snapshot(project_id)` carga un `ConstitutionSnapshot`, lo valida con `validate_snapshot` y falla con `INVALID_AGGREGATE` si el estado almacenado dejó de ser coherente.
+- `list_events(project_id)` devuelve `ProjectEvent` en orden estable de `sequence`.
+
+### Escritura atómica y CAS
+
+Toda escritura usa `commit(project_id, EntityBatch(...), expected_revision=... )` o `expected_digest=...`. Es obligatorio indicar al menos uno de los dos; si la versión o el digest no coinciden se produce `STALE_REVISION` sin modificar entidades, eventos ni revisión.
+
+`EntityBatch` acepta tuplas de entidades:
+
+| Campos `append` | Tabla | Mutable |
+|---|---|---|
+| `sources` (`SourceRecord`) | `sources` | No (append-only) |
+| `document_revisions` (`DocumentRevision`) | `document_revisions` | No |
+| `evidence_spans` (`EvidenceSpan`) | `evidence_spans` | No |
+| `principles` (`PrincipleIdentity`) | `principle_identities` | Sí (`replace_principles`) |
+| `candidates` (`Candidate`) | `candidates` | Sí (`replace_candidates`) |
+| `revisions` (`PrincipleRevision`) | `principle_revisions` | No |
+| `relations` (`Relation`) | `relations` | Sí (`replace_relations`) |
+| `conflicts` (`ConflictRecord`) | `conflicts` | Sí (`replace_conflicts`) |
+| `decisions` (`ReviewDecision`) | `review_decisions` | No |
+| `drafts` (`ConstitutionDraft`) | `constitution_drafts` | Sí (`replace_drafts`) |
+
+- Añadir una clave existente produce `DUPLICATE_ENTITY`.
+- Reemplazar una entidad sin fila previa produce `ENTITY_NOT_FOUND`.
+- Reemplazar una entidad inmutable (revisiones, decisiones, fuentes, revisiones documentales, spans) se rechaza con `IMMUTABLE_ENTITY`; no hay operación de borrado.
+- En cada commit se valida primero el snapshot resultante y las transiciones de candidato, conflicto y borrador. Un agregado inválido produce `INVALID_AGGREGATE`; una transición inválida, `INVALID_TRANSITION`.
+- Las entidades con `project_id` deben pertenecer al proyecto destino (`PROJECT_MISMATCH`). `DocumentRevision` y `EvidenceSpan` no tienen `project_id` en el contrato v1 y se almacenan bajo el proyecto indicado en el commit y en las consultas.
+- Los byte arrays canónicos se guardan con el SHA-256 exacto; no se normaliza Unicode.
+
+Atajos de append: `append_source`, `append_document_revision`, `append_evidence_span`. Existen lectores por ID y listados por proyecto, con filtros opcionales (`list_sources(source_id=...)`, `list_document_revisions(document_id=...)`, `list_evidence_spans(document_id=...)`, `list_principle_revisions(principle_id=...)`).
+
+### RunStore
+
+`create_run(RunCreate(...))` crea un manifiesto en estado `pending` con `version=1`. `get_run`, `list_runs(kind=..., status=...)`, `update_run(expected_version=..., ...)` y `resume_run(...)` operan siempre con `project_id`.
+
+- Estados: `pending`, `running`, `paused`, `completed`, `partial`, `failed`, `cancelled`, con transiciones explícitas en `RUN_STATUS_TRANSITIONS`.
+- `update_run` exige `expected_version`; una versión obsoleta produce `RUN_STALE_REVISION`. Una transición no permitida produce `INVALID_RUN_STATE`.
+- `resume_run` solo reanuda runs `paused` hacia `running`; exige que `input_sha256`, `config_sha256` y `policy_sha256` coincidan con el manifiesto. Si cambiaron, falla con `RUN_INPUT_MISMATCH` y hay que crear otro run.
+- `update_run` rechaza `paused -> running` con `INVALID_RUN_STATE`, incluso si esa transición figura en el mapa general de estados. Para reanudar se debe usar `resume_run`, que verifica los tres digests antes de confirmar.
+- `RunRecord` guarda timestamps UTC, salidas (`RunOutputRef`), diagnósticos (`Diagnostic`) y uso (`RunUsage`, con `cost_micros=None` cuando se desconoce). El manifiesto se serializa con JSON canónico y digest SHA-256.
+- El manifiesto no tiene campos para claves, tokens u otros secretos; `from_dict`/`load_run_from_json` rechazan campos desconocidos con `INVALID_RUN_RECORD`. Quien invoque el store debe mantener los secretos fuera del manifiesto.
+
+Ejemplo mínimo:
+
+```python
+from mason.constitution.persistence import (
+    EntityBatch,
+    RunCreate,
+    RunStatus,
+    SQLiteStore,
+)
+
+with SQLiteStore("constitution.sqlite3") as store:
+    state = store.create_project(project)
+    state = store.commit(
+        project.project_id,
+        EntityBatch(principles=(identity,)),
+        expected_revision=state.revision,
+    )
+    run = store.create_run(
+        RunCreate(
+            run_id="run-001",
+            project_id=project.project_id,
+            kind="draft_generation",
+            input_sha256=...,
+            config_sha256=...,
+            policy_sha256=...,
+        )
+    )
+    running = store.update_run(
+        project.project_id,
+        run.run_id,
+        expected_version=run.version,
+        status=RunStatus.RUNNING,
+    )
+```
+
+## Errores estables
+
+`PersistenceError` lleva `code`, `message` y `diagnostics` opcionales de CAI-01. Códigos de `PersistenceErrorCode`:
+
+- Proyecto y entidades: `PROJECT_NOT_FOUND`, `PROJECT_ALREADY_EXISTS`, `PROJECT_MISMATCH`, `ENTITY_NOT_FOUND`, `DUPLICATE_ENTITY`, `IMMUTABLE_ENTITY`.
+- Concurrencia y validación: `STALE_REVISION`, `EXPECTED_REVISION_REQUIRED`, `INVALID_BATCH`, `INVALID_ENTITY`, `INVALID_AGGREGATE`, `INVALID_TRANSITION`.
+- Almacén: `CORRUPT_RECORD`, `CORRUPT_STORE`, `UNSUPPORTED_STORE_SCHEMA`, `STORE_CLOSED`, `STORE_ERROR`.
+- Runs: `RUN_NOT_FOUND`, `RUN_ALREADY_EXISTS`, `RUN_STALE_REVISION`, `RUN_INPUT_MISMATCH`, `INVALID_RUN_STATE`, `INVALID_RUN_RECORD`.
+
+## Migraciones, integridad y recuperación
+
+- La versión física actual es `1` (`m0001_initial`). `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración.
+- Abrir un almacén aplica solo migraciones pendientes dentro de una transacción. Reabrir uno ya migrado es idempotente y no reescribe datos.
+- Una versión física mayor que la soportada produce `UNSUPPORTED_STORE_SCHEMA`. Tablas sin versión registrada, versión no entera o negativa, o fallo al aplicar migraciones producen `CORRUPT_STORE`.
+- Cada lectura verifica payload, digest, decodificación estricta, `record_type`, identidad de fila y recanonicalización; una alteración produce `CORRUPT_RECORD`.
+- Cada commit es una transacción `BEGIN IMMEDIATE`: entidades, eventos y avance de revisión se confirman juntos. Un error intermedio revierte todo (`STORE_ERROR` si lo provoca SQLite).
+- Para backup se debe cerrar el almacén o usar la API de backup de SQLite; no copiar el archivo con transacciones abiertas. Al reabrir tras una interrupción, SQLite descarta transacciones no confirmadas.
+- Las migraciones físicas no cambian la semántica de los JSON v1. Un cambio de contrato de entidades requiere versión de esquema y lote explícito.
+
+## Límites
+
+- Persistir `SourceRecord`, `DocumentRevision` o `EvidenceSpan` no verifica permisos de uso ni que el extracto coincida con la revisión documental real. La verificación documental pertenece a CAI-03.
+- Persistir un `ConstitutionDraft` no lo ratifica ni crea una release. No existe operación `ratify`.
+- `ReviewDecision` se conserva con eventos y CAS, pero el repositorio no autoriza roles ni actores; esa política pertenece a CAI-10.
+- No hay integración todavía con CLI, Task API, YAML, tracker experimental ni BeaverDB. El puente de métricas deberá consumir estos puertos más adelante.
