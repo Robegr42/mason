@@ -1,0 +1,9 @@
+# Puente de fuentes constitucionales
+
+`mason.constitution.sources` conecta metadatos de CAI-02 con un lector de revisiones documentales. `ingest_text` lee bytes UTF-8 de TXT o Markdown, comprueba el hash original y deriva una revisión estable; no modifica el archivo. Otros formatos requieren un adaptador de curaduría y producen `CURATION_ADAPTER_REQUIRED`. No hay OCR ni extracción PDF.
+
+`register` guarda fuente y revisión en una transacción CAS; `commit_span` verifica y guarda un span mediante CAS. El texto y su retención son responsabilidad del llamador: el repositorio guarda referencias y metadatos, no bloques. El lector debe recuperar exactamente la revisión y proyecto solicitados y preservar su contenido, cobertura y localizadores. Para UTF-8 local se comprueba también el hash del texto completo; otros lectores son una frontera de confianza y deben garantizar que su representación corresponde al digest de revisión. No existe aún adaptador de `mason.data` ni formato común implementado para recalcular el digest de un documento curado.
+
+La verificación exige permiso explícito para `constitutional_sources`, estado aceptable, documento completo y coincidencia de fuente, revisión, bloque, offsets Unicode y hash del extracto. La presencia de permisos diferentes en cualquier revisión de una misma fuente bloquea conservadoramente nuevas verificaciones hasta disponer de una política de revocación y vigencia. La autorización local no implica permiso remoto ni autoridad normativa. El inventario refleja las hojas, sin duplicar el texto de los padres, y marca documentos parciales o sin texto para revisión. El adaptador documental debe informar la cobertura de forma veraz.
+
+Los spans históricos dependen de la disponibilidad y autorización del lector. No se busca texto parecido ni se reancla. El diseño futuro de revisión humana, permisos temporales y retención queda fuera de este puente.
