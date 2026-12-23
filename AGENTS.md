@@ -1,0 +1,43 @@
+# Guía para agentes de Mason
+
+## Contexto y fuentes de verdad
+
+Mason es un fork en una etapa inicial. La intención del proyecto puede cambiar durante su desarrollo; el código del checkout y las decisiones explícitas del mantenedor prevalecen sobre la visión histórica del README y sobre las propuestas de las especificaciones.
+
+Antes de modificar una parte del proyecto, leer los archivos pertinentes y comprobar qué existe realmente. No presentar una API, comando o función descrita en un documento como implementada sin verificarla en el código. Mantener separadas en la comunicación las capacidades actuales, las propuestas y las decisiones pendientes.
+
+- `README.md`: visión original del flujo de ingestión, datos sintéticos, adaptación, evaluación y exportación. Describe numerosas funciones aún no implementadas.
+- `CORPUS_PIPELINE_SPEC.md`: propuesta para curaduría documental, registro de fuentes, `DocumentIR`, vistas por finalidad y corpus.
+- `MASON_CONSTITUTIONAL_AI_SPEC.md`: propuesta para ingeniería constitucional, revisión humana, evaluación y exportación de constituciones; depende de contratos documentales compartidos.
+- `pyproject.toml`: configuración vigente de empaquetado y dependencias. `uv.lock` acompaña esa configuración.
+
+Las dos especificaciones son documentos de diseño, no una orden de implementar todas sus fases ni prueba de que sus módulos existan. Al planificar un lote, contrastar sus contratos entre sí, con el checkout actual y con la dirección que indique el mantenedor. Registrar discrepancias antes de fijar una interfaz compartida.
+
+## Estado del repositorio al crear esta guía
+
+- Paquete Python `mason`, distribución `mason-ai`, Python >=3.13, Hatchling y entrada `mason = mason.cli:app`.
+- CLI Typer en `mason/cli.py` con los comandos `chat`, `merge` y `export`. `chat` realiza inferencia local con Transformers; `merge` fusiona un adaptador LoRA con PEFT. `export` en `mason/convert.py` termina en `NotImplemented`.
+- CAI-01 añadió `mason/contracts/` (contratos documentales neutrales y JSON canónico) y `mason/constitution/core/` (IR constitucional, validación y serialización en memoria), con pruebas `unittest` en `tests/`. El detalle del contrato está en `docs/constitution/core-schema-v1.md` y el estado por lote en `docs/constitution/implementation-status.md`.
+- CAI-02 añadió `mason/constitution/persistence/`: `SQLiteStore` (biblioteca estándar) detrás de los puertos `ConstitutionRepository`, `RunStore` y `PersistenceStore`, con migración física versionada, CAS por revisión/digest, aislamiento por `project_id`, eventos inmutables, validación de agregados/transiciones y manifiestos de run sin secretos. BeaverDB se evaluó y descartó en `docs/constitution/adr/0002-constitutional-persistence.md`; la API y los límites están en `docs/constitution/persistence.md`. El núcleo de CAI-01 no importa la persistencia.
+- CAI-03 añadió `mason/constitution/sources/`: entrada UTF-8, puerto de lectura, inventario y verificación de spans; el lector curado es una frontera de confianza y el adaptador real de `DocumentIR` está pendiente. Ver `docs/constitution/sources.md`.
+- No hay todavía `mason run`, Task API, pipeline de corpus (`mason.data`), proveedores LLM/embeddings, integración de seguimiento experimental, autorización de actores/roles, CLI constitucional ni puente de métricas al tracker. Sus menciones en el README o las especificaciones son objetivos de diseño.
+- El README presenta Unsloth como opcional, pero `pyproject.toml` lo declara como dependencia directa. Verificar y acordar cualquier cambio transversal de empaquetado.
+
+Actualizar esta sección cuando cambie materialmente la arquitectura para que no se convierta en una descripción obsoleta.
+
+## Criterios de implementación
+
+1. Trabajar en incrementos funcionales y comprobables. Para cada cambio, definir qué contrato se implementa, qué queda pendiente y cómo se verificó. No añadir árboles de módulos vacíos ni simulaciones que aparenten funciones terminadas.
+2. Integrar las nuevas capacidades dentro del paquete y la CLI de Mason. Reutilizar contratos compartidos cuando existan; no crear un segundo extractor documental, un segundo sistema de experimentos, otra CLI raíz o un entrenador paralelo.
+3. Mantener el núcleo de datos y constitución importable y utilizable sin cargar modelos, inicializar GPU, descargar pesos ni requerir una API remota. Cargar adaptadores y dependencias pesadas solo donde se necesiten.
+4. En curaduría documental, **no ejecutar OCR** ni reconstruir caracteres mediante visión o generación. Preservar originales y marcar extracción parcial, incierta o irrecuperable. Una capa textual ya presente puede leerse según la política aplicable.
+5. Separar extracción y calidad textual, permisos de uso, autoridad normativa y aprobación humana. Ninguna fuente adquiere permiso de entrenamiento o autoridad normativa por haber sido extraída correctamente. No enviar documentos privados a proveedores externos sin autorización explícita.
+6. Preservar procedencia, revisiones, hashes y anclajes exactos en las fronteras entre curaduría, generación sintética, constitución, evaluación y entrenamiento. Los consumidores deben respetar finalidad, permisos y particiones de los artefactos; no inferir autorización a partir de su mera existencia.
+7. Una constitución candidata o una evaluación automática no equivale a una release ratificada. La asignación de autoridad, la resolución final de conflictos normativos y la ratificación corresponden a personas autorizadas; las releases aprobadas son inmutables.
+8. Antes de cambiar dependencias globales, APIs públicas o contratos entre subsistemas, explicar el motivo y el impacto de compatibilidad. Preferir una decisión explícita del mantenedor cuando el rumbo del fork o una política normativa no esté definido.
+
+## Verificación y entrega
+
+La suite usa `unittest` de la biblioteca estándar bajo `tests/` (con Python 3.13; el `python3` del sistema puede ser 3.12 y no es el runtime soportado). Añadir pruebas enfocadas al comportamiento nuevo y a los límites relevantes cuando se implemente código. Usar fixtures sintéticos y proveedores falsos para pruebas de datos o constitución; evitar descargas de modelos, entrenamiento y llamadas de pago en la verificación normal. Ejecutar las comprobaciones disponibles para el alcance modificado y comunicar cualquier limitación o fallo preexistente.
+
+Mantener el README y las especificaciones alineados con las decisiones aprobadas, sin reescribir la visión del proyecto por inferencia. Al entregar un cambio, indicar qué se implementó, qué se comprobó y qué decisiones siguen abiertas.
