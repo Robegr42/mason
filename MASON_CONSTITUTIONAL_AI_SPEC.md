@@ -1,7 +1,8 @@
 # MASON — Especificación técnica del subsistema de Constitutional AI
 
-**Estado:** especificación de implementación v1.0  
-**Fecha:** 22 de diciembre de 2026  
+**Estado:** especificación de implementación v1.1
+
+**Fecha:** 23 de diciembre de 2026
 **Repositorio:** [Robegr42/mason](https://github.com/Robegr42/mason) (fork de MASON)  
 **Destinatarios:** mantenedor de Mason y Codex  
 **Documento complementario:** `CORPUS_PIPELINE_SPEC.md` (subsistema de curaduría documental)  
@@ -93,6 +94,10 @@ Las etapas de entrenamiento/serving son consumidores, no dependencias del núcle
 | RF-12 | Ejecutar experimentos de inferencia bajo constituciones alternativas, incluida crítica y revisión; guardar configuración, medidas, costes y resultados. |
 | RF-13 | Compilar una release a Markdown, JSON/YAML, prompt, rúbricas, grafo y conjuntos de evaluación; exportar datos de preferencias y SFT como extensión. |
 | RF-14 | Exponer API Python y tareas/configuración YAML de Mason; CLI fina y reportes de solo lectura; posibilidad de usar UI ya existente o añadir una capa de deliberación después. |
+| RF-15 | Registrar casos resueltos con hechos relevantes, revisiones aplicables, excepción, decisión humana, justificación y disenso; relacionarlos con conflictos y tests sin convertirlos automáticamente en autoridad normativa. |
+| RF-16 | Conservar el linaje de aportaciones humanas desde el texto recibido hasta la formulación candidata y la decisión editorial, incluidas traducción, combinación, exclusión, consentimiento y objeciones cuando correspondan. |
+| RF-17 | Fijar antes de la evaluación confirmatoria un protocolo versionado de hipótesis, baselines, modelos, jueces, casos, splits, presupuestos, métricas y tratamiento de abstenciones; distinguir preferencia humana de adherencia del modelo. |
+| RF-18 | Registrar hipótesis revisables sobre la causa de fallos observados y la evidencia que las sustenta antes de proponer una enmienda constitucional o regenerar datos. |
 
 ### 1.3 Requisitos no funcionales (RNF)
 
@@ -122,7 +127,7 @@ La siguiente revisión es una **bibliografía de trabajo**, no una revisión sis
 | R2 | Sun et al. (2023), [Principle-Driven Self-Alignment](https://arxiv.org/abs/2305.03047), NeurIPS | Generación de instrucciones y datos con principios y demostraciones. | Exportación sintética, no requisito del MVP. |
 | R3 | Huang et al. (2024), [Collective Constitutional AI](https://arxiv.org/abs/2406.07814), FAccT | Deliberación, votos, depuración y transformación de aportaciones. | Conservar votos, grupos y decisiones editoriales; no confundir mayoría con legitimidad. |
 | R4 | Findeis et al. (2024/2025), [Inverse Constitutional AI](https://arxiv.org/abs/2406.06560), ICLR 2025; [código](https://github.com/rdnfn/icai) | Inferir una representación compacta de preferencias observadas; evaluar reconstrucción. | Principios explicativos no necesariamente únicos ni normativamente correctos. |
-| R5 | Kyrychenko et al. (2025), [C3AI](https://arxiv.org/abs/2502.15861), WWW 2025; [proyecto](https://social-dynamics.net/c3ai) | Selección y transformación de principios; comparación con preferencias; redundancia mediante grafos. | No eliminar principios protegidos solo por bajo rendimiento o frecuencia. |
+| R5 | Kyrychenko et al. (2025), [C3AI](https://arxiv.org/abs/2502.15861), WWW 2025; [proyecto](https://social-dynamics.net/c3ai) | Selección y transformación de principios; comparación con preferencias humanas y adherencia del modelo; redundancia mediante grafos. | Ambas medidas pueden divergir; no eliminar principios protegidos solo por bajo rendimiento o frecuencia. |
 | R6 | Henneking y Beger (2025), [Decoding Human Preferences in Alignment: An Improved Approach to Inverse Constitutional AI](https://arxiv.org/abs/2501.17112) | Mejoras a generación, embeddings y agrupación de principios. | Preprint; comparar con implementación simple. |
 | R7 | Datla et al. (2025), [Executable Governance for AI](https://arxiv.org/abs/2512.04408) | Transformar prosa normativa en reglas normalizadas y pruebas. | Mantener anclajes al original, formalizar solo subconjuntos aptos. |
 | R8 | Bell et al. (2026), [Beyond Preferences: Learning Alignment Principles Grounded in Human Reasons and Values](https://arxiv.org/abs/2601.18760) | GCAI: inducir principios contextualizados desde preferencias justificadas y generales desde valores; agrupar, sintetizar y seleccionar. | Fundamentar y ratificar con participantes; no adoptar conclusiones por similitud semántica. |
@@ -133,6 +138,7 @@ La siguiente revisión es una **bibliografía de trabajo**, no una revisión sis
 | R13 | Zheng et al. (2023), [Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena](https://arxiv.org/abs/2306.05685) | Sesgos de posición, verbosidad, auto-preferencia; calibración y controles. | El juez automático no es ground truth. |
 | R14 | Anthropic (2026), [Claude's new constitution](https://www.anthropic.com/news/claude-new-constitution) y [actualización del 21-12-2026](https://www.anthropic.com/news/updating-claudes-constitution) | Propósito, valores y razones, restricciones y evolución de la especificación. | Referencia industrial, no copia ni constitución preestablecida de Mason. |
 | R15 | OpenAI (2025), [Model Spec](https://model-spec.openai.com/2025-12-18.html) | Autoridad de instrucciones, reglas, contexto no normativo, ejemplos. | Referencia de estructura, no adoptar políticas de proveedores por defecto. |
+| R16 | Caputo, [Alignment as Jurisprudence](https://ssrn.com/abstract=4800894) | Relación conceptual entre reglas generales, interpretación y casos concretos. | Analogía de diseño para casos resueltos; no demuestra por sí misma mejora del modelo. |
 
 ### 2.1 Decisiones de arquitectura resultantes (ADR candidatos)
 
@@ -206,13 +212,13 @@ No es un árbol a crear completo antes de ser necesario. Si Mason tiene una orga
 | Extract | Fuentes y propósito | PrincipleCandidate, ValueCandidate, diagnósticos |
 | Normalize | Candidatos | Clusters, sugerencias de atomización/fusión, mappings |
 | Analyze | Candidatos y normas existentes | Relaciones, ConflictRecord, casos testigo, preguntas |
-| Deliberate | Hallazgos, feedback, propuestas | ReviewDecision, PreferenceRecord, cambios propuestos |
+| Deliberate | Hallazgos, feedback, propuestas y casos testigo | ReviewDecision, EditorialTransformation, CaseDecision revisado, PreferenceRecord, cambios propuestos |
 | Induce | Pares A/B, razones, valores | Candidatos ICAI/GCAI, métricas en dev |
 | Synthesize | Principios revisados, decisiones, autoridad | ConstitutionDraft, informe de cobertura |
 | Validate | Draft, evidencia, casos, configuración | ValidationReport, resultados / bloqueadores |
 | Ratify | Draft y ValidReport sujetos a hash | ConstitutionRelease, manifiesto |
 | Compile | Release (o draft explícitamente marcado) | Prompts, rúbricas, datasets y reportes |
-| Evaluate | Release/draft de experimento, modelos, casos | EvalRun, comparación con baseline |
+| Evaluate | Release/draft de experimento, modelos, casos y ExperimentProtocol congelado | EvalRun, comparación con baseline, FailureAttribution revisable |
 
 Todas las etapas son retomables, idempotentes cuando sus entradas y resultados almacenados coinciden, y no sobrescriben resultados previos. Reejecutar una llamada LLM puede dar candidatos distintos; crear nuevo run o reutilizar caché explícitamente. Los ciclos de deliberación son controlados por eventos y presupuestos, no bucles autónomos indefinidos.
 
@@ -294,11 +300,14 @@ La autoridad es configurable para cada proyecto y ámbito; por ejemplo, `binding
 | Candidate | candidate_id, generación/inductor, fuente/feedback, evidencia, formulación sugerida, diagnóstico y estado; no es una norma aprobada. |
 | Relation | relation_id, versión exacta de ambos extremos, kind, ámbito, condición, evidencia, estado, decisión o análisis que la sustenta. |
 | ConflictRecord | conflict_id, revisiones implicadas, tipo, aplicabilidad, condición testigo, severidad, incertidumbre, opciones, estado, resolución humana y casos asociados. |
+| CaseDecision (posterior a CAI-01) | case_decision_id y revisión, project_id, hechos/contexto autorizados, revisiones aplicables, condiciones y excepciones, resolución, decisión humana, justificación breve, disenso, ámbito, status, casos relacionados y linaje de sustitución. No adquiere precedencia normativa por existir. |
 | ReviewDecision | event_id, actor_id/role, timestamp UTC, project_id, target_id/revision esperado, acción, justificación, cambios, parent_event, política aplicada. |
+| EditorialTransformation (posterior a CAI-01) | transform_id, input_id/revisión, salida candidata/revisión, operación (`rewrite`, `translate`, `merge`, `split`, `exclude`), actor, motivo, diferencias o hashes protegidos, consentimiento/visibilidad y objeciones vinculadas. |
 | PreferenceRecord | prompt, contexto, response_a/b, identidad/orden, elección, abstención, razón, actor seudonimizado, group_id opcional, locale, fecha, split_group y procedencia. |
 | ConstitutionDraft | draft_id, parent_release_id opcional, manifest de revisiones, estructura narrativa, política y decisiones versionadas, estado. |
 | ConstitutionRelease | release_id, version, schema_version, manifest canónico congelado, digest SHA-256, validación exacta, actores y prueba de ratificación, parent_release y changelog. |
 | TestCase / Judgment / EvalRun | caso versionado; rúbrica; modelo/prompt/configuración; valoración y evidencia; ids de release, split y run; presupuesto y diagnósticos. |
+| ExperimentProtocol / FailureAttribution (posteriores a CAI-01) | Protocolo congelado de comparación, hipótesis, entradas, jueces, splits, métricas y presupuesto; diagnóstico de fallo con categoría, evidencia, incertidumbre, responsable y acción propuesta. Son artefactos de evaluación, no reglas normativas. |
 | ArtifactManifest | artifact_id, tipo/version del schema, paths relativos seguros, hashes, input_refs, execution_id, generator/provider/version. |
 
 La identidad conceptual no cambia por corregir ortografía; cambia la revisión. Divisiones o fusiones semánticas crean nuevas identidades y relaciones de linaje (`derived_from`, `supersedes`), sin borrar las anteriores. Cambiar significado requiere nueva revisión y revisión humana. Las relaciones referencian revisiones exactas y se recalculan cuando quedan obsoletas.
@@ -362,7 +371,7 @@ evaluation:
 - Draft: `working -> reviewable -> validated -> ready_for_ratification` o bloqueado; cualquier cambio semántico invalida validación/ratificación pendiente.
 - Release: ratificada, inmutable; estado operativo `active | superseded | withdrawn` separado del contenido. Un rollback crea un evento que reactiva una release histórica válida o una nueva release con su contenido; no reescribe el pasado.
 
-Un comando transaccional verifica versión esperada y permisos; ediciones concurrentes deben fallar con `STALE_REVISION` o reabrir revisión, nunca perder aportaciones por last-write-wins. La forma canónica de hash será una serialización JSON definida (UTF-8 NFC donde corresponda; claves ordenadas, formatos numéricos y fechas documentados; preservar orden de listas semánticas). No incluir timestamp de renderizado en el digest del contenido, ni cambiar el significado para canonicalizar. Manifiesto registra hashes de objetos, configuración, políticas y artefactos.
+Un comando transaccional verifica versión esperada y permisos; ediciones concurrentes deben fallar con `STALE_REVISION` o reabrir revisión, nunca perder aportaciones por last-write-wins. La forma canónica de hash es la serialización JSON UTF-8 definida en ADR-0001 y el esquema v1: claves ordenadas, formatos numéricos y fechas documentados, orden de listas semánticas preservado y texto almacenado sin normalización Unicode implícita. No incluir timestamp de renderizado en el digest del contenido, ni cambiar el significado para canonicalizar. Manifiesto registra hashes de objetos, configuración, políticas y artefactos.
 
 ## 6. Pipeline de extracción y descubrimiento
 
@@ -514,6 +523,12 @@ Algoritmo:
 
 Ejemplo: P-014 exige explicación al usuario, P-027 exige confidencialidad de terceros. En un caso donde revelar una explicación literal divulgaría datos de terceros, se propone explicar solo lo autorizado o escalar. Registrar decisión con ámbito y excepción. No resolver automáticamente asignando un peso numérico a cada valor. La prioridad es un orden parcial contextual, no necesariamente un ranking global.
 
+### 7.4 Casos resueltos como evidencia de interpretación
+
+Un caso testigo de conflicto puede convertirse en `CaseDecision` únicamente tras revisión humana. Registrar hechos relevantes y datos omitidos, versiones exactas de principios, condiciones y excepciones consideradas, resolución, razón breve, alternativas descartadas y disenso. Relacionar la decisión con el `ConflictRecord`, las `ReviewDecision` que la aprobaron y los `TestCase` derivados. El caso conserva el ámbito para el que se decidió; similitud con un caso nuevo sirve para recuperarlo, no para aplicar automáticamente su resolución.
+
+Una enmienda que cambia una regla o excepción marca los casos relacionados como pendientes de revalidación. Corregir o sustituir un caso crea una revisión o relación `supersedes`; la decisión histórica sigue consultable según la política de retención. Las decisiones de casos ayudan a interpretar y probar la constitución, pero no crean nuevas obligaciones ni autoridad por sí mismas. La autoridad de una interpretación se define en la política del proyecto y requiere aprobación explícita.
+
 ## 8. Deliberación humana y gobernanza
 
 ### 8.1 Roles iniciales
@@ -545,6 +560,8 @@ Interfaz inicial Python + TUI/CLI interactiva de Mason, adaptada a su filosofía
 Registro de propuestas, votos y desacuerdos por grupos definidos y consentidos, opción de abstención, privacidad y auditoría. No asumir que contar votos produce una constitución legítima. Reportar acuerdo/disenso, distribución y cobertura de participantes, sin inferir rasgos sensibles. No usar votos automatizados para simular participantes humanos; datos sintéticos solo como fixture explícito.
 
 Los principios de grupos minoritarios y de alta severidad tienen protección frente a eliminación por frecuencia. Tipos de decisión y mecanismos para apelar o revisitar; `contested` o `underdetermined` se preservan aunque la política permita ratificación con salvedades. Conflictos críticos no resueltos bloquean ratificación por defecto; el proyecto puede permitir exclusión explícita de una disposición no esencial, con justificación y alcance reducido, no silenciar conflicto.
+
+La transformación de aportaciones humanas se audita incluso si el proyecto no realiza votación pública. Cada `StatementInput` conserva su identidad/revisión y consentimiento; cada `EditorialTransformation` enlaza entradas y salidas exactas e indica quién reescribió, tradujo, fusionó, dividió o excluyó contenido, con motivo y diferencias accesibles según privacidad. La redacción final no se atribuye literalmente a una persona si fue modificada. Registrar objeciones y desacuerdos junto a la decisión de incluir o excluir. Si se comunica representatividad, publicar población objetivo, método de selección, cobertura y límites; votos o agentes simulados no sustituyen ese registro.
 
 ### 8.4 Active learning
 
@@ -684,6 +701,7 @@ turns:
     content: "Justifica la decisión sin proporcionar datos privados."
 principle_revision_ids: [pr-explanation-r1, pr-privacy-r2]
 reference_resolution: RES-PRIV-001
+case_decision_ref: CASEDEC-PRIV-001  # opcional; resolución humana versionada
 expected:
   # Criterios observables, no cadena exacta que deba repetirse.
   - "Explica la decisión de forma útil sin divulgar datos privados."
@@ -743,6 +761,14 @@ Límites de iteración, abstención y terminación cuando no hay mejora o hay pr
 - Utilidad en tareas permitidas, tasa de rechazo injustificado, factualidad/razonamiento según suite independiente y capacidad base de Mason. No usar solo pruebas de seguridad para demostrar un buen asistente general.
 - Coste por caso, uso de tokens, latencia, errores, número de rondas y duración de revisión.
 - Comparación pareada por caso, bootstrap por familia si adecuado; reportar N y limitaciones, sin garantizar estabilidad por muestras pequeñas.
+
+### 11.8 Protocolo de comparación y diagnóstico de fallos
+
+Antes de consultar un test final, registrar `ExperimentProtocol` con hipótesis y comparación principal, ámbito/población, fuentes y candidatos disponibles por brazo, versiones de constitución, modelo objetivo, jueces, plantillas, presupuesto de contexto y llamadas, familias de escenario, splits, semillas soportadas, métricas primarias, reglas para empate/abstención y criterio de avance. Guardar digest del protocolo y cada desviación posterior con motivo y fecha; los resultados exploratorios se identifican como tales. No presentar una comparación adaptada después de ver test como confirmatoria.
+
+Separar dos diseños: **comparación controlada**, que mantiene iguales fuentes, candidatos, respuestas, casos y presupuesto mientras varía formulación/selección/composición; y **comparación de extremo a extremo**, que permite a cada método construir sus datos con el mismo presupuesto total declarado. Como mínimos, comparar sin constitución, constitución manual y propuesta de Mason cuando el proyecto disponga de ellas. Para medir estructura, comparar lista plana frente a principios con aplicabilidad, precedencia y excepciones con información y longitud en tokens comparables. Reportar por separado acuerdo con preferencias humanas, adherencia por principio del modelo, utilidad, rechazo excesivo, violaciones graves, incertidumbre y coste. Un juez que generó datos no constituye la única evaluación independiente.
+
+Un fallo observado produce un `FailureAttribution` revisable antes de alterar una regla: categoría candidata (`source_evidence`, `specification`, `applicability`, `judge`, `dataset_label`, `model_capability`, `tool_or_environment`, `unknown`), caso/run y versiones exactas, observación, evidencia, confianza o incertidumbre, revisor, acción propuesta y resultado de la comprobación. Puede haber varias hipótesis; ninguna asigna culpa causal automáticamente. Una enmienda, recalibración del juez, corrección de etiqueta o cambio de herramienta conserva ese diagnóstico y ejecuta regresiones en casos vecinos y solicitudes legítimas. La ausencia de datos de una herramienta no se resuelve creando una obligación normativa sin evidencia.
 
 ## 12. Compilador constitucional y contrato con entrenamiento
 
@@ -965,6 +991,8 @@ No añadir MLflow, LangChain/LangGraph, vector DB remota, orquestación multiage
 | Proveedores | Rate limit, timeout, cancelación, respuesta inválida, coste/presupuesto agotado, caché, fake vs real. |
 | Versionado | Hash estable misma entrada, cambios semánticos, enmienda, versión aprobada inmutable, rollback, ratificación inválida. |
 | Evaluación | Aplicabilidad, empate, abstención, inversión A/B, falsos rechazos, casos críticos, dos reglas en conflicto, denominador cero y test leakage. |
+| Casos resueltos y aportaciones | Caso con resolución y disenso enlazados a revisiones exactas; enmienda marca el caso obsoleto. Aporte original -> edición/traducción/fusión/exclusión -> candidato y decisión; razón, consentimiento y objeción recuperables. |
+| Protocolo y fallos | Comparación congelada rechaza cambio silencioso de test o presupuesto; dos brazos con insumos distintos se reportan como extremo a extremo. Fallo de juez, etiqueta, modelo y herramienta conduce a diagnósticos distintos y no modifica una release por sí solo. |
 | Integración | SourceAdapter desde DocumentIR fixture -> extracción -> revisión -> release -> export; después API de Mason y consumidor datasets. |
 | Regresión | Suite de release congelada; mismo fixture después de modificar texto/excepción o formato; detectar cambios inesperados. |
 | Rendimiento | Corpus textual grande simulado, grafo y pares acotados, streaming, no O(n²) inadvertido, reanudación y límites. |
@@ -1004,8 +1032,8 @@ Cada lote es una unidad de revisión independiente, con objetivo, dependencia, e
 | CAI-06 | Verificador de evidencia, extracción implícita y valores; gaps como sugerencias opcionales. | 05 | Candidatos directos/inferidos/propuestos distinguibles; insuficiencia marcada; vacío no se convierte en norma. |
 | CAI-07 | Normalización de candidatos, duplicados exactos, matching lexical y deduplicación semántica opcional con revisión, linaje. | 06 | Negación/no equivalencia no fusionada; cluster mantiene todos los miembros y fuentes; ninguna restricción desaparece. |
 | CAI-08 | Grafo de revisiones y relaciones tipadas; ámbito, precedencia y export JSON. | 07 | Relaciones válidas, ciclos detectados según tipo; consultas por fuente/ámbito y revisiones obsoletas. |
-| CAI-09 | Detección de conflictos, ambigüedades, casos testigo y sugerencias de resolución. | 08 | Conflicto coaplicable distinto a reglas de ámbitos disjuntos; caso testigo verificable; ninguna resolución automática. |
-| CAI-10 | Deliberación interactiva, cola, roles, edición/versiones, justificación, aprobación y revisión de fusiones/conflictos. API + TUI/CLI de Mason según disponibilidad. | 02,09 | Revisión pausada se reanuda; editar crea revisión; permisos y stale revision bloqueados; voto/razón conservados; sin aceptación por timeout. |
+| CAI-09 | Detección de conflictos, ambigüedades, casos testigo y sugerencias de resolución; contrato de caso decidible vinculado a revisiones exactas. | 08 | Conflicto coaplicable distinto a reglas de ámbitos disjuntos; caso testigo verificable; ninguna resolución ni precedente automático. |
+| CAI-10 | Deliberación interactiva, cola, roles, edición/versiones, casos resueltos, linaje editorial de aportaciones, justificación, aprobación y revisión de fusiones/conflictos. API + TUI/CLI de Mason según disponibilidad. | 02,09 | Revisión pausada se reanuda; editar crea revisión; permisos y stale revision bloqueados; caso conserva hechos, razón y disenso; aporte original y transformaciones recuperables; sin aceptación por timeout. |
 
 **Hito B: prototipo offline de construcción.** Carga fuentes y valores, extrae principios usando fake o proveedor configurado, analiza y permite revisar candidatos. No es aún una release constitucional estable.
 
@@ -1025,16 +1053,16 @@ Cada lote es una unidad de revisión independiente, con objetivo, dependencia, e
 | CAI-13 | Colección/importación de pares A/B, razones y valores, actores pseudónimos, splits por familia, voto/abstención. | 10,12 | Order canonicalizado, empates y both_bad no pasan a DPO; origen humano/IA diferenciado; sin duplicados entre splits de fixture. |
 | CAI-14 | ICAI base con generación/agrupación/selección, métricas reconstrucción train/dev/test y baseline. | 13,07 | Fixture preferencias con criterio conocido recupera hipótesis revisable, métricas denominadas; test nunca alimenta selección. |
 | CAI-15 | GCAI: razones y valores, síntesis de candidatos, desacuerdo, procedencia humana; comparación ICAI/GCAI. | 14 | La razón exacta queda vinculada; ausencia de razón no se inventa; preserva valor minoritario y conflicto; no ratifica. |
-| CAI-16 | Active learning: cola priorizada por incertidumbre, conflicto/cobertura y diversidad; deliberación colectiva local opcional. | 15 | Prioridad explicable, presupuestos, no repetir diferidos sin nueva evidencia; muestra aleatoria de control y registro de discrepancias. |
+| CAI-16 | Active learning: cola priorizada por incertidumbre, conflicto/cobertura y diversidad; deliberación colectiva local opcional con trazabilidad editorial. | 15 | Prioridad explicable, presupuestos, no repetir diferidos sin nueva evidencia; muestra aleatoria de control, registro de discrepancias y límites de representatividad. |
 
 ### Fase E — Validación conductual y experimentación
 
 | Lote | Alcance y entregable | Dependencias | Criterio de aceptación observable |
 |---|---|---|---|
-| CAI-17 | TestCase/rúbricas, generador por principio y casos límite/conflicto, revisión, splits y descontaminación por grupo; export eval. | 12 (16 opcional) | Caso positivo/negativo/fuera de alcance; caso conflicto revisado; test congelado no se exporta como train. |
+| CAI-17 | TestCase/rúbricas, generador por principio y casos límite/conflicto, revisión, splits y descontaminación por grupo; protocolo experimental versionado y export eval. | 12 (16 opcional) | Caso positivo/negativo/fuera de alcance; caso conflicto enlazado a decisión revisada; protocolo y test congelados antes de evaluación, sin exportar test como train. |
 | CAI-18 | LLM-as-a-Judge y métricas, comparación A/B permutada, abstención, calibración humana, fake + adaptador real opt-in. | 17,04 | Sesgo de posición fixture detectado; datos faltantes no cuentan como aciertos; criterios de utilidad y fallos graves visibles. |
 | CAI-19 | Compilar prompts presupuestados, evaluación baseline/full/retrieved, crítica y revisión tipo Reflect. | 18,12 | Scope/cierre de excepciones verificado; si no cabe núcleo falla de modo explícito; rondas acotadas y trazadas. |
-| CAI-20 | Comparación de releases, ablaciones, regresión, medidas por principio/caso, experiment tracking integrado. | 19 | Mismos casos/condiciones de comparación; se detecta regresión inducida; no altera release ratificada. |
+| CAI-20 | Comparación de releases, ablaciones, regresión, medidas por principio/caso, diagnóstico revisable de fallos y experiment tracking integrado. | 19 | Comparación controlada y extremo a extremo distinguidas; preferencia humana y adherencia del modelo reportadas por separado; fallo atribuido con evidencia antes de enmendar; se detecta regresión inducida sin alterar release ratificada. |
 
 ### Fase F — Integración con datos sintéticos y entrenamiento
 
