@@ -612,11 +612,105 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             meta = dict(raw.execute("SELECT key, value FROM store_meta").fetchall())
         finally:
             raw.close()
-        self.assertEqual(meta["physical_schema_version"], "1")
+        self.assertEqual(meta["physical_schema_version"], "3")
         self.assertEqual(
             meta["migration:1:name"],
             "initial_constitution_repository_and_runs",
         )
+        self.assertEqual(
+            meta["migration:2:name"],
+            "evidence_assessments_and_gap_suggestions",
+        )
+        self.assertEqual(meta["migration:3:name"], "normalization_runs")
+
+    def test_physical_v1_store_migrates_to_v3_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        store.commit(
+            PROJECT_ID,
+            EntityBatch(candidates=(make_candidate(),)),
+            expected_revision=1,
+        )
+        expected_state = store.get_state(PROJECT_ID)
+        expected_events = store.list_events(PROJECT_ID)
+        store.close()
+
+        raw = sqlite3.connect(self.db_path)
+        try:
+            raw.execute("DROP TABLE evidence_assessments")
+            raw.execute("DROP TABLE gap_suggestions")
+            raw.execute("DROP TABLE normalization_runs")
+            raw.execute(
+                "DELETE FROM store_meta WHERE key IN (?, ?, ?, ?)",
+                ("migration:2:name", "migration:2:applied_at",
+                 "migration:3:name", "migration:3:applied_at"),
+            )
+            raw.execute(
+                "UPDATE store_meta SET value = '1' WHERE key = 'physical_schema_version'"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        for _ in range(2):
+            migrated = self.open_store(clock=SequenceClock())
+            self.assertEqual(migrated.get_state(PROJECT_ID), expected_state)
+            self.assertEqual(migrated.list_events(PROJECT_ID), expected_events)
+            self.assertEqual(
+                migrated.get_candidate(PROJECT_ID, "candidate-1"), make_candidate()
+            )
+            migrated.close()
+
+        raw = sqlite3.connect(self.db_path)
+        try:
+            tables = {
+                row[0]
+                for row in raw.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            meta = dict(raw.execute("SELECT key, value FROM store_meta").fetchall())
+        finally:
+            raw.close()
+        self.assertIn("evidence_assessments", tables)
+        self.assertIn("gap_suggestions", tables)
+        self.assertIn("normalization_runs", tables)
+        self.assertEqual(meta["physical_schema_version"], "3")
+        self.assertEqual(
+            meta["migration:2:name"], "evidence_assessments_and_gap_suggestions"
+        )
+        self.assertEqual(meta["migration:3:name"], "normalization_runs")
+
+    def test_physical_v2_store_migrates_to_v3_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        store.commit(
+            PROJECT_ID, EntityBatch(candidates=(make_candidate(),)), expected_revision=1,
+        )
+        expected_state = store.get_state(PROJECT_ID)
+        expected_events = store.list_events(PROJECT_ID)
+        store.close()
+
+        raw = sqlite3.connect(self.db_path)
+        try:
+            raw.execute("DROP TABLE normalization_runs")
+            raw.execute(
+                "DELETE FROM store_meta WHERE key IN (?, ?)",
+                ("migration:3:name", "migration:3:applied_at"),
+            )
+            raw.execute(
+                "UPDATE store_meta SET value = '2' WHERE key = 'physical_schema_version'"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        migrated = self.open_store(clock=SequenceClock())
+        self.assertEqual(migrated.get_state(PROJECT_ID), expected_state)
+        self.assertEqual(migrated.list_events(PROJECT_ID), expected_events)
+        self.assertEqual(migrated.get_candidate(PROJECT_ID, "candidate-1"), make_candidate())
+        self.assertEqual(migrated.list_normalization_runs(PROJECT_ID), ())
+        migrated.close()
 
     def test_future_schema_version_is_rejected_explicitly(self) -> None:
         store = self.open_store()

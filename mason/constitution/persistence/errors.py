@@ -32,6 +32,7 @@ class PersistenceErrorCode(str, Enum):
     RUN_INPUT_MISMATCH = "RUN_INPUT_MISMATCH"
     INVALID_RUN_STATE = "INVALID_RUN_STATE"
     INVALID_RUN_RECORD = "INVALID_RUN_RECORD"
+    REFERENCE_MISMATCH = "REFERENCE_MISMATCH"
 
 
 class PersistenceError(Exception):

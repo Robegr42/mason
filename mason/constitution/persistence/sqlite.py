@@ -24,6 +24,8 @@ from ..core.diagnostics import DiagnosticSeverity, ValidationError
 from ..core.models import (
     Candidate,
     ConflictRecord,
+    ContentType,
+    OriginKind,
     ConstitutionDraft,
     ConstitutionProject,
     PrincipleIdentity,
@@ -32,6 +34,11 @@ from ..core.models import (
     ReviewDecision,
 )
 from ..core.serialization import load_from_json, to_canonical_bytes
+from ..extraction.models import (
+    EvidenceAssessment,
+    GapSuggestion,
+)
+from ..normalization.models import NormalizationRun
 from ..core.validation import (
     ConstitutionSnapshot,
     validate_candidate_transition,
@@ -181,6 +188,39 @@ _SPECS: tuple[_EntitySpec, ...] = (
         immutable=False,
         in_snapshot=True,
     ),
+    _EntitySpec(
+        append_attr="evidence_assessments",
+        replace_attr=None,
+        table="evidence_assessments",
+        cls=EvidenceAssessment,
+        entity_type="evidence_assessment",
+        key_columns=("assessment_id",),
+        key_attrs=("assessment_id",),
+        immutable=True,
+        in_snapshot=False,
+    ),
+    _EntitySpec(
+        append_attr="gap_suggestions",
+        replace_attr=None,
+        table="gap_suggestions",
+        cls=GapSuggestion,
+        entity_type="gap_suggestion",
+        key_columns=("gap_id",),
+        key_attrs=("gap_id",),
+        immutable=True,
+        in_snapshot=False,
+    ),
+    _EntitySpec(
+        append_attr="normalization_runs",
+        replace_attr=None,
+        table="normalization_runs",
+        cls=NormalizationRun,
+        entity_type="normalization_run",
+        key_columns=("run_id",),
+        key_attrs=("run_id",),
+        immutable=True,
+        in_snapshot=False,
+    ),
 )
 
 _SPECS_BY_APPEND_ATTR = {spec.append_attr: spec for spec in _SPECS}
@@ -196,6 +236,7 @@ _CORE_ENTITY_TYPES = {
     ConstitutionDraft,
 }
 _CONTRACT_ENTITY_TYPES = {SourceRecord, DocumentRevision, EvidenceSpan}
+_EXTRACTION_ENTITY_TYPES = {EvidenceAssessment, GapSuggestion, NormalizationRun}
 
 
 def _utc_now() -> str:
@@ -371,7 +412,7 @@ class SQLiteStore:
     def _serialize_entity(entity: object) -> tuple[bytes, str]:
         if type(entity) in _CORE_ENTITY_TYPES:
             raw = to_canonical_bytes(entity)  # type: ignore[arg-type]
-        elif type(entity) in _CONTRACT_ENTITY_TYPES:
+        elif type(entity) in _CONTRACT_ENTITY_TYPES or type(entity) in _EXTRACTION_ENTITY_TYPES:
             raw = canonical_json_bytes(entity.to_dict())  # type: ignore[attr-defined]
         else:
             raise PersistenceError(
@@ -529,6 +570,10 @@ class SQLiteStore:
                 """,
                 (project_id,),
             ).fetchall()
+            # Version 3 adds derived artifacts. An empty table must not change
+            # the digest of a project persisted under physical schema v2.
+            if spec.table == "normalization_runs" and not rows:
+                continue
             sections[spec.table] = [
                 {
                     **{
@@ -847,6 +892,9 @@ class SQLiteStore:
                         )
                     )
                     next_sequence += 1
+
+            self._validate_extraction_references(connection, project_id, batch)
+            self._validate_normalization_references(connection, project_id, batch)
 
             # Aplicar cambios al mapa del snapshot y validar el agregado.
             for item in planned:
@@ -1340,6 +1388,481 @@ class SQLiteStore:
     def list_drafts(self, project_id: str) -> tuple[ConstitutionDraft, ...]:
         items = self._list_filtered(_SPECS_BY_APPEND_ATTR["drafts"], project_id)
         return tuple(item for item in items if isinstance(item, ConstitutionDraft))
+
+    # ------------------------------------------------------------------
+    # Evaluaciones de evidencia y sugerencias de vacío (CAI-06)
+    # ------------------------------------------------------------------
+    def _lookup_entity(
+        self,
+        connection: sqlite3.Connection,
+        spec: _EntitySpec,
+        project_id: str,
+        key_values: tuple[str, ...],
+        pending: dict[tuple[str, ...], object],
+    ) -> object | None:
+        if key_values in pending:
+            return pending[key_values]
+        row = self._entity_row(connection, spec, project_id, key_values)
+        if row is None:
+            return None
+        return self._load_spec_entity_from_row(spec, row)
+
+    def _require_reference(
+        self,
+        connection: sqlite3.Connection,
+        spec: _EntitySpec,
+        project_id: str,
+        key_values: tuple[str, ...],
+        pending: dict[tuple[str, ...], object],
+        label: str,
+    ) -> object:
+        entity = self._lookup_entity(
+            connection, spec, project_id, key_values, pending
+        )
+        if entity is None:
+            raise PersistenceError(
+                PersistenceErrorCode.REFERENCE_MISMATCH,
+                f"referenced {label} was not found in this project",
+            )
+        return entity
+
+    def _validate_extraction_references(
+        self,
+        connection: sqlite3.Connection,
+        project_id: str,
+        batch: EntityBatch,
+    ) -> None:
+        from ..extraction.models import (
+            AssessmentMethod,
+            SpanReference,
+            candidate_digest,
+        )
+
+        candidate_spec = _SPECS_BY_APPEND_ATTR["candidates"]
+        span_spec = _SPECS_BY_APPEND_ATTR["evidence_spans"]
+        source_spec = _SPECS_BY_APPEND_ATTR["sources"]
+        revision_spec = _SPECS_BY_APPEND_ATTR["document_revisions"]
+
+        pending_candidates: dict[tuple[str, ...], object] = {
+            (item.candidate_id,): item
+            for item in (*batch.candidates, *batch.replace_candidates)
+        }
+        pending_spans: dict[tuple[str, ...], object] = {
+            (item.span_id,): item for item in batch.evidence_spans
+        }
+        pending_sources: dict[tuple[str, ...], object] = {
+            (item.source_id, item.source_revision): item for item in batch.sources
+        }
+        pending_revisions: dict[tuple[str, ...], object] = {
+            (item.document_id, item.revision_id): item
+            for item in batch.document_revisions
+        }
+
+        # Candidatos respaldados por evidencia: sus spans deben existir en el proyecto.
+        for candidate in (*batch.candidates, *batch.replace_candidates):
+            inferred = candidate.origin.kind in (
+                OriginKind.DOCUMENT_IMPLICIT,
+                OriginKind.VALUE_INDUCTION,
+            )
+            if inferred and not candidate.origin.evidence_span_ids:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "inferred candidate requires at least one evidence span",
+                )
+            if (
+                candidate.origin.kind is OriginKind.VALUE_INDUCTION
+                and candidate.suggested_modality is not None
+            ):
+                raise PersistenceError(
+                    PersistenceErrorCode.INVALID_ENTITY,
+                    "value induction candidate cannot suggest a modality",
+                )
+            if (
+                candidate.origin.kind is OriginKind.VALUE_INDUCTION
+                and candidate.suggested_type is not ContentType.VALUE
+            ):
+                raise PersistenceError(
+                    PersistenceErrorCode.INVALID_ENTITY,
+                    "value induction candidate must suggest the value type",
+                )
+            for span_id in candidate.origin.evidence_span_ids:
+                span = self._require_reference(
+                    connection, span_spec, project_id, (span_id,),
+                    pending_spans, "evidence span",
+                )
+                self._require_reference(
+                    connection, source_spec, project_id,
+                    (span.source_id, span.source_revision), pending_sources,
+                    "span source revision",
+                )
+
+        for assessment in batch.evidence_assessments:
+            candidate = self._require_reference(
+                connection, candidate_spec, project_id,
+                (assessment.candidate_id,), pending_candidates, "candidate",
+            )
+            assert isinstance(candidate, Candidate)
+            if candidate_digest(candidate) != assessment.candidate_digest_sha256:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "assessment references a stale candidate version",
+                )
+            if not assessment.run_id:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "assessment run reference is invalid",
+                )
+            if self._run_row(connection, project_id, assessment.run_id) is None:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "assessment verification run was not found",
+                )
+            if assessment.provider_run_id is not None:
+                if (
+                    self._run_row(connection, project_id, assessment.provider_run_id)
+                    is None
+                ):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "assessment provider run was not found",
+                    )
+            referenced_span_ids: list[str] = []
+            for ref in assessment.spans:
+                assert isinstance(ref, SpanReference)
+                span = self._require_reference(
+                    connection, span_spec, project_id, (ref.span_id,),
+                    pending_spans, "assessment span",
+                )
+                if canonical_sha256(span.to_dict()) != ref.span_digest_sha256:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "assessment span digest is stale",
+                    )
+                if (
+                    span.source_id, span.source_revision, span.document_id,
+                    span.revision_id,
+                ) != (
+                    ref.source_id, ref.source_revision, ref.document_id,
+                    ref.revision_id,
+                ):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "assessment span identity differs from stored span",
+                    )
+                revision = self._require_reference(
+                    connection, revision_spec, project_id,
+                    (ref.document_id, ref.revision_id), pending_revisions,
+                    "assessment document revision",
+                )
+                if canonical_sha256(revision.to_dict()) != ref.revision_digest_sha256:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "assessment document revision digest is stale",
+                    )
+                self._require_reference(
+                    connection, source_spec, project_id,
+                    (ref.source_id, ref.source_revision), pending_sources,
+                    "assessment source revision",
+                )
+                referenced_span_ids.append(ref.span_id)
+            if set(referenced_span_ids) != set(candidate.origin.evidence_span_ids):
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "assessment spans do not match candidate evidence",
+                )
+            if (
+                assessment.method is AssessmentMethod.DETERMINISTIC
+                and assessment.provider_id is not None
+            ):
+                raise PersistenceError(
+                    PersistenceErrorCode.INVALID_ENTITY,
+                    "deterministic assessment cannot reference a provider",
+                )
+
+        for suggestion in batch.gap_suggestions:
+            if self._run_row(connection, project_id, suggestion.run_id) is None:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "gap suggestion run was not found",
+                )
+            for inspected in suggestion.inspected_sources:
+                source = self._require_reference(
+                    connection, source_spec, project_id,
+                    (inspected.source_id, inspected.source_revision),
+                    pending_sources, "inspected source",
+                )
+                if canonical_sha256(source.to_dict()) != inspected.source_digest_sha256:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "gap inspected source digest is stale",
+                    )
+                revision = self._require_reference(
+                    connection, revision_spec, project_id,
+                    (inspected.document_id, inspected.revision_id),
+                    pending_revisions, "inspected document revision",
+                )
+                if canonical_sha256(revision.to_dict()) != inspected.revision_digest_sha256:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "gap inspected revision digest is stale",
+                    )
+                if (
+                    source.document_id != inspected.document_id
+                    or revision.source_id != inspected.source_id
+                    or revision.source_revision != inspected.source_revision
+                ):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "gap inspected source and revision differ",
+                    )
+
+    def _validate_normalization_references(
+        self,
+        connection: sqlite3.Connection,
+        project_id: str,
+        batch: EntityBatch,
+    ) -> None:
+        from ..normalization.lexical import ALGORITHM_VERSION, exact_fingerprint, normalize_search
+
+        if not batch.normalization_runs:
+            return
+        candidate_spec = _SPECS_BY_APPEND_ATTR["candidates"]
+        span_spec = _SPECS_BY_APPEND_ATTR["evidence_spans"]
+        source_spec = _SPECS_BY_APPEND_ATTR["sources"]
+        revision_spec = _SPECS_BY_APPEND_ATTR["document_revisions"]
+        assessment_spec = _SPECS_BY_APPEND_ATTR["evidence_assessments"]
+        pending_candidates = {(item.candidate_id,): item for item in (*batch.candidates, *batch.replace_candidates)}
+        pending_spans = {(item.span_id,): item for item in batch.evidence_spans}
+        pending_sources = {(item.source_id, item.source_revision): item for item in batch.sources}
+        pending_revisions = {(item.document_id, item.revision_id): item for item in batch.document_revisions}
+        pending_assessments = {(item.assessment_id,): item for item in batch.evidence_assessments}
+
+        for artifact in batch.normalization_runs:
+            run_row = self._run_row(connection, project_id, artifact.run_id)
+            if run_row is None:
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "normalization run was not found")
+            run = self._decode_run_row(run_row, project_id=project_id, run_id=artifact.run_id)
+            if (run.kind != "candidate-normalization" or run.status is not RunStatus.RUNNING or
+                    (run.input_sha256, run.config_sha256, run.policy_sha256) !=
+                    (artifact.input_sha256, artifact.config_sha256, artifact.policy_sha256)):
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "normalization run identity or digests differ")
+            for view in artifact.views:
+                candidate = self._require_reference(
+                    connection, candidate_spec, project_id, (view.candidate_id,),
+                    pending_candidates, "normalization candidate",
+                )
+                assert isinstance(candidate, Candidate)
+                if canonical_sha256(candidate.to_dict()) != view.candidate_digest_sha256:
+                    raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "normalization candidate version changed")
+                if (
+                    view.original_statement != candidate.suggested_statement
+                    or view.search_statement != normalize_search(candidate.suggested_statement)
+                    or view.algorithm_version != ALGORITHM_VERSION
+                    or view.fingerprint_sha256 != exact_fingerprint(candidate, language=view.language)
+                    or view.content_type != (candidate.suggested_type.value if candidate.suggested_type else None)
+                    or view.modality != (candidate.suggested_modality.value if candidate.suggested_modality else None)
+                    or view.scope != candidate.suggested_scope
+                    or view.conditions != candidate.conditions
+                    or view.exceptions != candidate.exceptions
+                    or view.doubts != candidate.doubts
+                    or view.origin_kind != candidate.origin.kind.value
+                    or view.candidate_status != candidate.status.value
+                    or view.rationale != candidate.rationale
+                ):
+                    raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "normalization view differs from candidate")
+                if tuple(ref.span_id for ref in view.sources) != tuple(sorted(candidate.origin.evidence_span_ids)):
+                    raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "normalization omitted candidate evidence")
+                for ref in view.sources:
+                    span = self._require_reference(
+                        connection, span_spec, project_id, (ref.span_id,),
+                        pending_spans, "normalization evidence span",
+                    )
+                    source = self._require_reference(
+                        connection, source_spec, project_id,
+                        (ref.source_id, ref.source_revision), pending_sources,
+                        "normalization source revision",
+                    )
+                    revision = self._require_reference(
+                        connection, revision_spec, project_id,
+                        (ref.document_id, ref.revision_id), pending_revisions,
+                        "normalization document revision",
+                    )
+                    if (
+                        (span.source_id, span.source_revision, span.document_id, span.revision_id) !=
+                        (ref.source_id, ref.source_revision, ref.document_id, ref.revision_id)
+                        or canonical_sha256(span.to_dict()) != ref.span_digest_sha256
+                        or canonical_sha256(source.to_dict()) != ref.source_digest_sha256
+                        or canonical_sha256(revision.to_dict()) != ref.revision_digest_sha256
+                    ):
+                        raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "normalization source lineage changed")
+                for ref in view.assessments:
+                    assessment = self._require_reference(
+                        connection, assessment_spec, project_id, (ref.assessment_id,),
+                        pending_assessments, "normalization assessment",
+                    )
+                    if (
+                        assessment.candidate_id != view.candidate_id
+                        or assessment.candidate_digest_sha256 != view.candidate_digest_sha256
+                        or assessment.digest_sha256 != ref.digest_sha256
+                        or assessment.verdict.value != ref.verdict
+                    ):
+                        raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "normalization assessment lineage changed")
+
+    def get_evidence_assessment(
+        self, project_id: str, assessment_id: str
+    ) -> EvidenceAssessment:
+        entity = self._get_one(
+            _SPECS_BY_APPEND_ATTR["evidence_assessments"],
+            project_id,
+            (assessment_id,),
+        )
+        assert isinstance(entity, EvidenceAssessment)
+        return entity
+
+    def list_evidence_assessments(
+        self,
+        project_id: str,
+        *,
+        candidate_id: str | None = None,
+        source_id: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[EvidenceAssessment, ...]:
+        items = self._list_filtered(
+            _SPECS_BY_APPEND_ATTR["evidence_assessments"], project_id
+        )
+        records = tuple(
+            item for item in items if isinstance(item, EvidenceAssessment)
+        )
+        return tuple(
+            item
+            for item in records
+            if (candidate_id is None or item.candidate_id == candidate_id)
+            and (source_id is None or any(span.source_id == source_id for span in item.spans))
+            and (
+                run_id is None
+                or item.run_id == run_id
+                or item.provider_run_id == run_id
+            )
+        )
+
+    def append_evidence_assessment(
+        self,
+        project_id: str,
+        assessment: EvidenceAssessment,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState:
+        return self.commit(
+            project_id,
+            EntityBatch(evidence_assessments=(assessment,)),
+            expected_revision=expected_revision,
+            expected_digest=expected_digest,
+        )
+
+    def get_gap_suggestion(self, project_id: str, gap_id: str) -> GapSuggestion:
+        entity = self._get_one(
+            _SPECS_BY_APPEND_ATTR["gap_suggestions"], project_id, (gap_id,)
+        )
+        assert isinstance(entity, GapSuggestion)
+        return entity
+
+    def list_gap_suggestions(
+        self,
+        project_id: str,
+        *,
+        run_id: str | None = None,
+        topic: str | None = None,
+        coverage: str | None = None,
+        source_id: str | None = None,
+    ) -> tuple[GapSuggestion, ...]:
+        from ..extraction.models import GapCoverage
+
+        coverage_value: GapCoverage | None = None
+        if coverage is not None:
+            coverage_value = (
+                coverage if isinstance(coverage, GapCoverage) else GapCoverage(coverage)
+            )
+        items = self._list_filtered(
+            _SPECS_BY_APPEND_ATTR["gap_suggestions"], project_id
+        )
+        return tuple(
+            item
+            for item in items
+            if isinstance(item, GapSuggestion)
+            and (run_id is None or item.run_id == run_id)
+            and (topic is None or item.topic == topic)
+            and (coverage_value is None or item.coverage is coverage_value)
+            and (
+                source_id is None
+                or any(
+                    inspected.source_id == source_id
+                    for inspected in item.inspected_sources
+                )
+            )
+        )
+
+    def append_gap_suggestion(
+        self,
+        project_id: str,
+        suggestion: GapSuggestion,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState:
+        return self.commit(
+            project_id,
+            EntityBatch(gap_suggestions=(suggestion,)),
+            expected_revision=expected_revision,
+            expected_digest=expected_digest,
+        )
+
+    def get_normalization_run(
+        self, project_id: str, run_id: str
+    ) -> NormalizationRun:
+        entity = self._get_one(
+            _SPECS_BY_APPEND_ATTR["normalization_runs"], project_id, (run_id,)
+        )
+        assert isinstance(entity, NormalizationRun)
+        return entity
+
+    def list_normalization_runs(
+        self,
+        project_id: str,
+        *,
+        candidate_id: str | None = None,
+        source_id: str | None = None,
+        scope: str | None = None,
+        modality: str | None = None,
+        status: str | None = None,
+    ) -> tuple[NormalizationRun, ...]:
+        items = self._list_filtered(_SPECS_BY_APPEND_ATTR["normalization_runs"], project_id)
+        return tuple(
+            item for item in items
+            if isinstance(item, NormalizationRun)
+            and (status is None or (status == "review_required" and bool(item.pairs or item.clusters or item.atomizations)))
+            and any(
+                (candidate_id is None or view.candidate_id == candidate_id)
+                and (source_id is None or any(ref.source_id == source_id for ref in view.sources))
+                and (scope is None or view.scope == scope)
+                and (modality is None or view.modality == modality)
+                for view in item.views
+            )
+            if item.views or all(value is None for value in (candidate_id, source_id, scope, modality))
+        )
+
+    def append_normalization_run(
+        self,
+        project_id: str,
+        result: NormalizationRun,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState:
+        return self.commit(
+            project_id, EntityBatch(normalization_runs=(result,)),
+            expected_revision=expected_revision, expected_digest=expected_digest,
+        )
 
     # ------------------------------------------------------------------
     # RunStore

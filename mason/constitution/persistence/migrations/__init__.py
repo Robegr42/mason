@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..errors import PersistenceError, PersistenceErrorCode
-from . import m0001_initial
+from . import m0001_initial, m0002_assessments_gaps, m0003_normalization
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -22,6 +22,16 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=m0001_initial.VERSION,
         name=m0001_initial.NAME,
         statements=m0001_initial.STATEMENTS,
+    ),
+    Migration(
+        version=m0002_assessments_gaps.VERSION,
+        name=m0002_assessments_gaps.NAME,
+        statements=m0002_assessments_gaps.STATEMENTS,
+    ),
+    Migration(
+        version=m0003_normalization.VERSION,
+        name=m0003_normalization.NAME,
+        statements=m0003_normalization.STATEMENTS,
     ),
 )
 

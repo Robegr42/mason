@@ -18,6 +18,8 @@ from ..core.models import (
     ReviewDecision,
 )
 from ..core.validation import ConstitutionSnapshot
+from ..extraction.models import EvidenceAssessment, GapSuggestion
+from ..normalization.models import NormalizationRun
 from .errors import PersistenceError, PersistenceErrorCode
 from .runs import RunCreate, RunOutputRef, RunRecord, RunStatus, RunUsage
 
@@ -62,6 +64,9 @@ class EntityBatch:
     conflicts: tuple[ConflictRecord, ...] = ()
     decisions: tuple[ReviewDecision, ...] = ()
     drafts: tuple[ConstitutionDraft, ...] = ()
+    evidence_assessments: tuple[EvidenceAssessment, ...] = ()
+    gap_suggestions: tuple[GapSuggestion, ...] = ()
+    normalization_runs: tuple[NormalizationRun, ...] = ()
     replace_principles: tuple[PrincipleIdentity, ...] = ()
     replace_candidates: tuple[Candidate, ...] = ()
     replace_relations: tuple[Relation, ...] = ()
@@ -80,6 +85,9 @@ class EntityBatch:
             ("conflicts", ConflictRecord),
             ("decisions", ReviewDecision),
             ("drafts", ConstitutionDraft),
+            ("evidence_assessments", EvidenceAssessment),
+            ("gap_suggestions", GapSuggestion),
+            ("normalization_runs", NormalizationRun),
             ("replace_principles", PrincipleIdentity),
             ("replace_candidates", Candidate),
             ("replace_relations", Relation),
@@ -114,6 +122,9 @@ class EntityBatch:
                 self.conflicts,
                 self.decisions,
                 self.drafts,
+                self.evidence_assessments,
+                self.gap_suggestions,
+                self.normalization_runs,
                 self.replace_principles,
                 self.replace_candidates,
                 self.replace_relations,
@@ -272,3 +283,72 @@ class RunStore(Protocol):
 
 class PersistenceStore(ConstitutionRepository, RunStore, Protocol):
     """Fuente de verdad local que implementa repositorio y RunStore."""
+
+    def get_evidence_assessment(
+        self, project_id: str, assessment_id: str
+    ) -> EvidenceAssessment: ...
+
+    def list_evidence_assessments(
+        self,
+        project_id: str,
+        *,
+        candidate_id: str | None = None,
+        source_id: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[EvidenceAssessment, ...]: ...
+
+    def append_evidence_assessment(
+        self,
+        project_id: str,
+        assessment: EvidenceAssessment,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState: ...
+
+    def get_gap_suggestion(
+        self, project_id: str, gap_id: str
+    ) -> GapSuggestion: ...
+
+    def list_gap_suggestions(
+        self,
+        project_id: str,
+        *,
+        run_id: str | None = None,
+        topic: str | None = None,
+        coverage: str | None = None,
+        source_id: str | None = None,
+    ) -> tuple[GapSuggestion, ...]: ...
+
+    def append_gap_suggestion(
+        self,
+        project_id: str,
+        suggestion: GapSuggestion,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState: ...
+
+    def get_normalization_run(
+        self, project_id: str, run_id: str
+    ) -> NormalizationRun: ...
+
+    def list_normalization_runs(
+        self,
+        project_id: str,
+        *,
+        candidate_id: str | None = None,
+        source_id: str | None = None,
+        scope: str | None = None,
+        modality: str | None = None,
+        status: str | None = None,
+    ) -> tuple[NormalizationRun, ...]: ...
+
+    def append_normalization_run(
+        self,
+        project_id: str,
+        result: NormalizationRun,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState: ...
