@@ -130,7 +130,7 @@ with SQLiteStore("constitution.sqlite3") as store:
 
 ## Migraciones, integridad y recuperación
 
-- La versión física actual es `3` (`m0001_initial`, `m0002_assessments_gaps` y `m0003_normalization`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
+- La versión física actual es `8` (migraciones `0001` a `0008`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
 - Abrir un almacén aplica solo migraciones pendientes dentro de una transacción. Reabrir uno ya migrado es idempotente y no reescribe datos.
 - Una versión física mayor que la soportada produce `UNSUPPORTED_STORE_SCHEMA`. Tablas sin versión registrada, versión no entera o negativa, o fallo al aplicar migraciones producen `CORRUPT_STORE`.
 - Cada lectura verifica payload, digest, decodificación estricta, `record_type`, identidad de fila y recanonicalización; una alteración produce `CORRUPT_RECORD`.
@@ -154,3 +154,11 @@ La migración física `0004` añade `conflict_runs`, artefactos inmutables confi
 ## Gobernanza local CAI-10
 
 La migración física `0006` añade políticas, cola, eventos y artefactos editoriales con CAS. En proyectos gobernados la API de persistencia bloquea escrituras normativas directas; la autorización local y sus límites están en `governance.md`.
+
+## Síntesis CAI-11
+
+La migración `0007` añade composiciones e informes intrínsecos inmutables. La escritura utiliza CAS y transacción junto con el borrador; las referencias y digests se comprueban al persistir. Las decisiones gobernadas de validación requieren un informe vigente sin bloqueadores. Ver `synthesis.md` para las reglas y límites.
+
+## Releases CAI-12
+
+La migración `0008` añade releases y ratificaciones inmutables, eventos, vínculo de política y puntero activo versionado. La ratificación y activación se confirman en una sola transacción CAS; el historial no se reescribe. Los detalles de comprobación, exportación y límites están en `releases.md`.

@@ -48,3 +48,9 @@ Actualizar esta sección cuando cambie materialmente la arquitectura para que no
 La suite usa `unittest` de la biblioteca estándar bajo `tests/` (con Python 3.13; el `python3` del sistema puede ser 3.12 y no es el runtime soportado). Añadir pruebas enfocadas al comportamiento nuevo y a los límites relevantes cuando se implemente código. Usar fixtures sintéticos y proveedores falsos para pruebas de datos o constitución; evitar descargas de modelos, entrenamiento y llamadas de pago en la verificación normal. Ejecutar las comprobaciones disponibles para el alcance modificado y comunicar cualquier limitación o fallo preexistente.
 
 Mantener el README y las especificaciones alineados con las decisiones aprobadas, sin reescribir la visión del proyecto por inferencia. Al entregar un cambio, indicar qué se implementó, qué se comprobó y qué decisiones siguen abiertas.
+
+- CAI-11 incorpora síntesis y validación intrínseca offline en `mason/constitution/synthesis/`, con artefactos inmutables y migración SQLite física `0007`. La validación gobernada exige un informe vigente sin bloqueadores. Consultar `docs/constitution/synthesis.md`; el resultado no es una release ratificada.
+
+- CAI-12 incorpora `mason/constitution/releases/`, migración `0008`, ratificación humana local y compilación reproducible; ver `docs/constitution/releases.md`. La publicación pública permanece deshabilitada sin un contrato de permisos y redacción.
+
+- El gate offline CAI-12 también incluye extracción implícita y normalización reales y una demostración sintética reanudable `mason constitution mvp-demo`; las decisiones siguen siendo explícitas. Ver `docs/constitution/releases.md`.

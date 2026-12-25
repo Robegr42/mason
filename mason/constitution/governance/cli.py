@@ -60,3 +60,143 @@ def decide(database: str, project: str, task: str, actor: str, event: str, actio
         result=store.submit_review(project,task,actor_id=actor,event_id=event,action=action,
             justification=justification,expected_revision=expected_revision,new_revision_id=new_revision_id,parent_decision_id=parent_decision_id,authority_ref=authority_ref)
         typer.echo(json.dumps({'revision':result.revision,'digest':result.digest_sha256}))
+
+
+@constitution_app.command('report')
+def intrinsic_report(database: str, project: str, draft: str, actor: str):
+    with SQLiteStore(database) as store:
+        _member(store, project, actor)
+        reports = store.list_intrinsic_reports(project, draft_id=draft)
+        typer.echo(json.dumps([report.to_dict() for report in reports], ensure_ascii=False))
+
+
+@constitution_app.command('release-diff')
+def release_diff(database: str, project: str, before: str, after: str, actor: str):
+    from ..releases import compare_snapshots, get_release
+    with SQLiteStore(database) as store:
+        _member(store, project, actor)
+        left = get_release(store, project, before)
+        right = get_release(store, project, after)
+        typer.echo(compare_snapshots(left.snapshot, right.snapshot).to_bytes().decode('utf-8'))
+
+
+@constitution_app.command('prepare-ratification')
+def prepare_release(database: str, project: str, draft: str, actor: str, event: str, reason: str, expected_revision: int):
+    from ..releases import prepare_ratification
+    with SQLiteStore(database) as store:
+        state = prepare_ratification(store, project, draft, actor_id=actor, event_id=event,
+                                     reason=reason, expected_revision=expected_revision)
+        typer.echo(json.dumps({'revision':state.revision, 'digest':state.digest_sha256}))
+
+
+@constitution_app.command('ratify')
+def ratify_release(database: str, project: str, draft: str, actor: str, event: str, release: str,
+                   version: str, changelog: str, classification: str, reason: str, expected_revision: int,
+                   activate: bool = typer.Option(False, '--activate')):
+    from ..releases import ratify
+    with SQLiteStore(database) as store:
+        result = ratify(store, project, draft, actor_id=actor, event_id=event, release_id=release,
+                        version=version, changelog=changelog, change_classification=classification,
+                        reason=reason, expected_revision=expected_revision, confirmed_activation=activate)
+        typer.echo(json.dumps({'release_id':result.release_id, 'digest':result.digest_sha256}))
+
+
+@constitution_app.command('export-release')
+def export_constitution_release(database: str, project: str, release: str, actor: str, root: str,
+                                name: str, dry_run: bool = typer.Option(False, '--dry-run')):
+    from ..releases import export_release
+    with SQLiteStore(database) as store:
+        _member(store, project, actor)
+        result = export_release(store, project, release, root=root, package_name=name, dry_run=dry_run)
+        if dry_run:
+            from mason.contracts.canonical import sha256_bytes
+            typer.echo(json.dumps({name:sha256_bytes(data) for name,data in result.items()}))
+        else:
+            typer.echo(str(result))
+
+
+@constitution_app.command('ratification-preview')
+def ratification_preview(database: str, project: str, draft: str, actor: str):
+    from ..releases import preview_ratification
+    with SQLiteStore(database) as store:
+        typer.echo(json.dumps(preview_ratification(store, project, draft, actor_id=actor), ensure_ascii=False))
+
+
+@constitution_app.command('bind-ratification-policy')
+def bind_policy(database: str, project: str, actor: str, event: str, reason: str, expected_revision: int):
+    from ..releases import bind_ratification_policy
+    with SQLiteStore(database) as store:
+        state = bind_ratification_policy(store, project, actor_id=actor, event_id=event,
+                                         reason=reason, expected_revision=expected_revision)
+        typer.echo(json.dumps({'revision':state.revision, 'digest':state.digest_sha256}))
+
+
+mvp_app = typer.Typer(no_args_is_help=True, help='Demostración sintética offline con revisión humana.')
+constitution_app.add_typer(mvp_app, name='mvp-demo')
+
+
+@mvp_app.command('start')
+def mvp_start(directory: str):
+    from ..mvp.demo import start
+    typer.echo(json.dumps(start(directory), ensure_ascii=False))
+
+
+@mvp_app.command('status')
+def mvp_status(database: str):
+    from ..mvp.demo import PROJECT_ID, RUN_ID
+    with SQLiteStore(database) as store:
+        typer.echo(json.dumps({'project_id':PROJECT_ID, 'revision':store.get_state(PROJECT_ID).revision,
+            'candidates':[c.to_dict() for c in store.list_candidates(PROJECT_ID)],
+            'normalization':store.get_normalization_run(PROJECT_ID, RUN_ID).to_dict(),
+            'tasks':[{'task':task.to_dict(), 'state':state, 'assigned_actor':actor}
+                     for task,state,actor in store.list_review_tasks(PROJECT_ID)],
+            'revisions':[revision.to_dict() for revision in store.list_principle_revisions(PROJECT_ID)],
+            'drafts':[draft.to_dict() for draft in store.list_drafts(PROJECT_ID)]}, ensure_ascii=False))
+
+
+@mvp_app.command('queue-suggestion')
+def mvp_queue_suggestion(database: str, suggestion_id: str, task_id: str, event_id: str):
+    from ..mvp.demo import queue_suggestion
+    with SQLiteStore(database) as store:
+        typer.echo(json.dumps(queue_suggestion(store, suggestion_id, task_id, event_id).to_dict(), ensure_ascii=False))
+
+
+@mvp_app.command('queue-candidate')
+def mvp_queue_candidate(database: str, candidate_id: str, task_id: str, event_id: str):
+    from ..mvp.demo import queue_candidate
+    with SQLiteStore(database) as store:
+        typer.echo(json.dumps(queue_candidate(store, candidate_id, task_id, event_id).to_dict(), ensure_ascii=False))
+
+
+@mvp_app.command('propose')
+def mvp_propose(database: str, candidate_id: str, principle_id: str, revision_id: str,
+                content_type: str, modality: str, reason: str, event_id: str):
+    from ..mvp.demo import propose
+    with SQLiteStore(database) as store:
+        result = propose(store, candidate_id, principle_id, revision_id, content_type=content_type,
+                         modality=modality, reason=reason, event_id=event_id)
+        typer.echo(json.dumps(result.to_dict(), ensure_ascii=False))
+
+
+@mvp_app.command('queue-target')
+def mvp_queue_target(database: str, target_type: str, target_id: str, task_id: str, event_id: str):
+    from ..mvp.demo import queue_target
+    with SQLiteStore(database) as store:
+        typer.echo(json.dumps(queue_target(store, target_type, target_id, task_id, event_id).to_dict(), ensure_ascii=False))
+
+
+@mvp_app.command('draft')
+def mvp_draft(database: str, directory: str, revision_ids: str):
+    from ..mvp.demo import build_draft
+    with SQLiteStore(database) as store:
+        result = build_draft(store, directory, [value.strip() for value in revision_ids.split(',') if value.strip()])
+        typer.echo(json.dumps({'draft':result.draft.to_dict(), 'report':result.report.to_dict()}, ensure_ascii=False))
+
+
+@mvp_app.command('record-conflict')
+def mvp_record_conflict(database: str, conflict_id: str, revision_ids: str, kind: str, severity: str, description: str):
+    from ..mvp.demo import record_conflict
+    with SQLiteStore(database) as store:
+        result = record_conflict(store, conflict_id, tuple(x.strip() for x in revision_ids.split(',') if x.strip()),
+                                 kind=kind, severity=severity, description=description)
+        typer.echo(json.dumps(result.to_dict(), ensure_ascii=False))

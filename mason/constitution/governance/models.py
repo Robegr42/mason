@@ -8,7 +8,7 @@ from ..core.fields import require_hash, require_id, require_text, require_versio
 
 ROLES = frozenset({'maintainer', 'contributor', 'reviewer', 'ratifier', 'observer'})
 TARGETS = frozenset({'candidate', 'principle_revision', 'relation', 'conflict', 'draft', 'statement', 'case', 'normalization_suggestion', 'task'})
-ACTIONS = frozenset({'approve', 'reject', 'confirm_conflict', 'open_conflict', 'dismiss_conflict', 'resolve_conflict', 'activate_relation', 'assign_authority', 'validate_draft', 'submit_statement', 'edit', 'decide_case'})
+ACTIONS = frozenset({'approve', 'reject', 'confirm_conflict', 'open_conflict', 'dismiss_conflict', 'resolve_conflict', 'activate_relation', 'assign_authority', 'validate_draft', 'prepare_ratification', 'ratify', 'activate_release', 'withdraw_release', 'submit_statement', 'edit', 'decide_case'})
 
 
 def _mapping(data, keys):

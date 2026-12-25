@@ -612,7 +612,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             meta = dict(raw.execute("SELECT key, value FROM store_meta").fetchall())
         finally:
             raw.close()
-        self.assertEqual(meta["physical_schema_version"], "6")
+        self.assertEqual(meta["physical_schema_version"], "8")
         self.assertEqual(
             meta["migration:1:name"],
             "initial_constitution_repository_and_runs",
@@ -637,6 +637,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("DROP TABLE draft_compositions")
+            raw.execute("DROP TABLE intrinsic_validation_reports")
             raw.execute("DROP TABLE evidence_assessments")
             raw.execute("DROP TABLE gap_suggestions")
             raw.execute("DROP TABLE governance_events")
@@ -669,6 +673,8 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
             tables = {
                 row[0]
                 for row in raw.execute(
@@ -681,7 +687,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         self.assertIn("evidence_assessments", tables)
         self.assertIn("gap_suggestions", tables)
         self.assertIn("normalization_runs", tables)
-        self.assertEqual(meta["physical_schema_version"], "6")
+        self.assertEqual(meta["physical_schema_version"], "8")
         self.assertEqual(
             meta["migration:2:name"], "evidence_assessments_and_gap_suggestions"
         )
@@ -699,6 +705,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("DROP TABLE draft_compositions")
+            raw.execute("DROP TABLE intrinsic_validation_reports")
             raw.execute("DROP TABLE governance_events")
             raw.execute("DROP TABLE governance_tasks")
             raw.execute("DROP TABLE governance_policies")
@@ -731,6 +741,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("DROP TABLE draft_compositions")
+            raw.execute("DROP TABLE intrinsic_validation_reports")
             raw.execute("DROP TABLE governance_events")
             raw.execute("DROP TABLE governance_tasks")
             raw.execute("DROP TABLE governance_policies")
@@ -754,6 +768,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("DROP TABLE draft_compositions")
+            raw.execute("DROP TABLE intrinsic_validation_reports")
             raw.execute("DROP TABLE governance_events")
             raw.execute("DROP TABLE governance_tasks")
             raw.execute("DROP TABLE governance_policies")
@@ -776,7 +794,9 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("governance_events", "governance_tasks", "governance_policies", "governance_artifacts"):
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("draft_compositions", "intrinsic_validation_reports", "governance_events", "governance_tasks", "governance_policies", "governance_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '5' WHERE key = 'physical_schema_version'")
             raw.commit()
@@ -786,6 +806,47 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             migrated = self.open_store(clock=SequenceClock())
             self.assertEqual(migrated.get_state(PROJECT_ID), expected)
             self.assertEqual(migrated.list_review_tasks(PROJECT_ID), ())
+            migrated.close()
+
+    def test_physical_v6_store_migrates_to_v7_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        expected = store.get_state(PROJECT_ID)
+        store.close()
+        raw = sqlite3.connect(self.db_path)
+        try:
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("DROP TABLE draft_compositions")
+            raw.execute("DROP TABLE intrinsic_validation_reports")
+            raw.execute("UPDATE store_meta SET value = '6' WHERE key = 'physical_schema_version'")
+            raw.commit()
+        finally:
+            raw.close()
+        for _ in range(2):
+            migrated = self.open_store(clock=SequenceClock())
+            self.assertEqual(migrated.get_state(PROJECT_ID), expected)
+            self.assertEqual(migrated.list_draft_compositions(PROJECT_ID), ())
+            self.assertEqual(migrated.list_intrinsic_reports(PROJECT_ID), ())
+            migrated.close()
+
+    def test_physical_v7_store_migrates_to_v8_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        expected = store.get_state(PROJECT_ID)
+        store.close()
+        raw = sqlite3.connect(self.db_path)
+        try:
+            for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("UPDATE store_meta SET value = '7' WHERE key = 'physical_schema_version'")
+            raw.commit()
+        finally:
+            raw.close()
+        for _ in range(2):
+            migrated = self.open_store(clock=SequenceClock())
+            self.assertEqual(migrated.get_state(PROJECT_ID), expected)
+            self.assertEqual(migrated._ensure_open().execute("SELECT count(*) FROM constitution_releases").fetchone()[0], 0)
             migrated.close()
 
     def test_future_schema_version_is_rejected_explicitly(self) -> None:

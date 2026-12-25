@@ -40,6 +40,7 @@ from ..extraction.models import (
 )
 from ..normalization.models import NormalizationRun
 from ..conflicts.models import ConflictRun, WitnessRecord
+from ..synthesis.models import DraftComposition, IntrinsicValidationReport
 from ..governance.store import GovernanceStoreMixin
 from ..core.validation import (
     ConstitutionSnapshot,
@@ -229,6 +230,12 @@ _SPECS: tuple[_EntitySpec, ...] = (
     _EntitySpec(append_attr="conflict_witnesses", replace_attr=None, table="conflict_witnesses",
         cls=WitnessRecord, entity_type="conflict_witness", key_columns=("witness_id",),
         key_attrs=("witness_id",), immutable=True, in_snapshot=False),
+    _EntitySpec(append_attr="draft_compositions", replace_attr=None, table="draft_compositions",
+        cls=DraftComposition, entity_type="draft_composition", key_columns=("composition_id",),
+        key_attrs=("composition_id",), immutable=True, in_snapshot=False),
+    _EntitySpec(append_attr="intrinsic_reports", replace_attr=None, table="intrinsic_validation_reports",
+        cls=IntrinsicValidationReport, entity_type="intrinsic_validation_report", key_columns=("report_id",),
+        key_attrs=("report_id",), immutable=True, in_snapshot=False),
 )
 
 _SPECS_BY_APPEND_ATTR = {spec.append_attr: spec for spec in _SPECS}
@@ -245,6 +252,7 @@ _CORE_ENTITY_TYPES = {
 }
 _CONTRACT_ENTITY_TYPES = {SourceRecord, DocumentRevision, EvidenceSpan}
 _EXTRACTION_ENTITY_TYPES = {EvidenceAssessment, GapSuggestion, NormalizationRun, ConflictRun, WitnessRecord}
+_SYNTHESIS_ENTITY_TYPES = {DraftComposition, IntrinsicValidationReport}
 
 
 def _utc_now() -> str:
@@ -420,7 +428,7 @@ class SQLiteStore(GovernanceStoreMixin):
     def _serialize_entity(entity: object) -> tuple[bytes, str]:
         if type(entity) in _CORE_ENTITY_TYPES:
             raw = to_canonical_bytes(entity)  # type: ignore[arg-type]
-        elif type(entity) in _CONTRACT_ENTITY_TYPES or type(entity) in _EXTRACTION_ENTITY_TYPES:
+        elif type(entity) in _CONTRACT_ENTITY_TYPES or type(entity) in _EXTRACTION_ENTITY_TYPES or type(entity) in _SYNTHESIS_ENTITY_TYPES:
             raw = canonical_json_bytes(entity.to_dict())  # type: ignore[attr-defined]
         else:
             raise PersistenceError(
@@ -580,7 +588,7 @@ class SQLiteStore(GovernanceStoreMixin):
             ).fetchall()
             # Version 3 adds derived artifacts. An empty table must not change
             # the digest of a project persisted under physical schema v2.
-            if spec.table in ("normalization_runs", "conflict_runs", "conflict_witnesses") and not rows:
+            if spec.table in ("normalization_runs", "conflict_runs", "conflict_witnesses", "draft_compositions", "intrinsic_validation_reports") and not rows:
                 continue
             sections[spec.table] = [
                 {
@@ -604,6 +612,19 @@ class SQLiteStore(GovernanceStoreMixin):
                 governance[table] = [{key: (sha256_bytes(bytes(r[key])) if key == "canonical_json" else r[key]) for key in r.keys()} for r in rows]
         if governance:
             sections["governance"] = governance
+        release_state = {}
+        for table, columns, order in (
+            ("constitution_releases", "release_id, version, digest_sha256", "release_id"),
+            ("ratification_records", "record_id, release_id, digest_sha256", "record_id"),
+            ("release_events", "sequence, event_id, release_id, digest_sha256", "sequence"),
+            ("active_releases", "release_id, revision", "project_id"),
+            ("ratification_policy_bindings", "event_id, sequence, policy_digest, digest_sha256", "sequence"),
+        ):
+            rows = connection.execute(f"SELECT {columns} FROM {table} WHERE project_id=? ORDER BY {order}", (project_id,)).fetchall()
+            if rows:
+                release_state[table] = [dict(r) for r in rows]
+        if release_state:
+            sections["releases"] = release_state
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],
@@ -779,6 +800,13 @@ class SQLiteStore(GovernanceStoreMixin):
             raise PersistenceError(
                 PersistenceErrorCode.INVALID_BATCH,
                 "batch must contain at least one entity",
+            )
+        if (batch.draft_compositions or batch.intrinsic_reports) and not getattr(
+            self, "_allow_synthesis_commit", False
+        ):
+            raise PersistenceError(
+                PersistenceErrorCode.INVALID_BATCH,
+                "synthesis artifacts require the synthesis commit API",
             )
         if batch.conflict_runs:
             from ..graph import build_graph
@@ -958,6 +986,7 @@ class SQLiteStore(GovernanceStoreMixin):
             self._validate_normalization_references(connection, project_id, batch)
             self._validate_conflict_run_references(connection, project_id, batch)
             self._validate_witness_references(connection, project_id, batch, graph=witness_graph)
+            self._validate_synthesis_references(connection, project_id, batch)
 
             # Aplicar cambios al mapa del snapshot y validar el agregado.
             for item in planned:
@@ -994,21 +1023,38 @@ class SQLiteStore(GovernanceStoreMixin):
                 key_columns = ", ".join(spec.key_columns)
                 placeholders = ", ".join("?" for _ in spec.key_columns)
                 if item.action == "append":
+                    insert_columns = (
+                        f"project_id, {key_columns}, sequence, "
+                        "digest_sha256, canonical_json, recorded_at"
+                    )
+                    insert_placeholders = f"?, {placeholders}, ?, ?, ?, ?"
+                    insert_values: tuple[object, ...] = (
+                        project_id,
+                        *item.key_values,
+                        item.sequence,
+                        item.digest_sha256,
+                        item.canonical_bytes,
+                        now,
+                    )
+                    if spec.table == "draft_compositions":
+                        insert_columns += ", draft_id"
+                        insert_placeholders += ", ?"
+                        insert_values += (getattr(item.entity, "draft_id"),)
+                    elif spec.table == "intrinsic_validation_reports":
+                        insert_columns += ", draft_id, composition_id, draft_content_sha256"
+                        insert_placeholders += ", ?, ?, ?"
+                        insert_values += (
+                            getattr(item.entity, "draft_id"),
+                            getattr(item.entity, "composition_id"),
+                            getattr(item.entity, "draft_content_sha256"),
+                        )
                     connection.execute(
                         f"""
                         INSERT INTO {spec.table}(
-                            project_id, {key_columns}, sequence,
-                            digest_sha256, canonical_json, recorded_at
-                        ) VALUES (?, {placeholders}, ?, ?, ?, ?)
+                            {insert_columns}
+                        ) VALUES ({insert_placeholders})
                         """,
-                        (
-                            project_id,
-                            *item.key_values,
-                            item.sequence,
-                            item.digest_sha256,
-                            item.canonical_bytes,
-                            now,
-                        ),
+                        insert_values,
                     )
                 else:
                     where = " AND ".join(
@@ -2007,6 +2053,469 @@ class SQLiteStore(GovernanceStoreMixin):
         return self.commit(
             project_id, EntityBatch(normalization_runs=(result,)),
             expected_revision=expected_revision, expected_digest=expected_digest,
+        )
+
+    # ------------------------------------------------------------------
+    # Synthesis compositions and intrinsic validation reports (CAI-11)
+    # ------------------------------------------------------------------
+    def _validate_synthesis_references(
+        self,
+        connection: sqlite3.Connection,
+        project_id: str,
+        batch: EntityBatch,
+    ) -> None:
+        if not batch.draft_compositions and not batch.intrinsic_reports:
+            return
+        from ..synthesis.models import (
+            CompositionBasis,
+            draft_content_digest,
+            legacy_draft_content_digest,
+        )
+
+        allowed = EntityBatch(
+            drafts=batch.drafts,
+            draft_compositions=batch.draft_compositions,
+            intrinsic_reports=batch.intrinsic_reports,
+        )
+        if batch != allowed:
+            raise PersistenceError(
+                PersistenceErrorCode.INVALID_BATCH,
+                "synthesis artifacts cannot be mixed with unrelated mutations",
+            )
+        if batch.draft_compositions and not batch.drafts:
+            raise PersistenceError(
+                PersistenceErrorCode.INVALID_BATCH,
+                "a new composition requires its new draft in the same batch",
+            )
+        if any(
+            draft.status.value in ("validated", "ready_for_ratification")
+            for draft in batch.drafts
+        ):
+            raise PersistenceError(
+                PersistenceErrorCode.REFERENCE_MISMATCH,
+                "synthesis cannot create a validated or ratifiable draft",
+            )
+
+        draft_spec = _SPECS_BY_APPEND_ATTR["drafts"]
+        comp_spec = _SPECS_BY_APPEND_ATTR["draft_compositions"]
+        report_spec = _SPECS_BY_APPEND_ATTR["intrinsic_reports"]
+        revision_spec = _SPECS_BY_APPEND_ATTR["revisions"]
+        principle_spec = _SPECS_BY_APPEND_ATTR["principles"]
+        span_spec = _SPECS_BY_APPEND_ATTR["evidence_spans"]
+        source_spec = _SPECS_BY_APPEND_ATTR["sources"]
+        document_spec = _SPECS_BY_APPEND_ATTR["document_revisions"]
+
+        pending_drafts = {(item.draft_id,): item for item in batch.drafts}
+        pending_comps = {(item.composition_id,): item for item in batch.draft_compositions}
+        pending_reports = {(item.report_id,): item for item in batch.intrinsic_reports}
+        pending_spans = {(item.span_id,): item for item in batch.evidence_spans}
+        pending_sources = {
+            (item.source_id, item.source_revision): item for item in batch.sources
+        }
+        pending_documents = {
+            (item.document_id, item.revision_id): item for item in batch.document_revisions
+        }
+
+        def lookup(spec: _EntitySpec, key: tuple[str, ...], pending: dict[tuple[str, ...], object]) -> object | None:
+            return self._lookup_entity(connection, spec, project_id, key, pending)
+
+        revisions = tuple(
+            item
+            for item in self._fetch_all(connection, revision_spec, project_id)
+            if isinstance(item, PrincipleRevision)
+        )
+        revisions_by_id = {item.revision_id: item for item in revisions}
+        principles = {item.principle_id for item in self._fetch_all(connection, principle_spec, project_id)}
+        children = {
+            item.parent_revision_id
+            for item in revisions
+            if item.parent_revision_id is not None
+        }
+        all_approved_current = tuple(
+            sorted(
+                item.revision_id
+                for item in revisions
+                if item.review_status.value == "approved"
+                and item.revision_id not in children
+            )
+        )
+
+        def check_source_refs(entry: object, refs: tuple[object, ...]) -> None:
+            for ref in refs:
+                span = lookup(span_spec, (ref.span_id,), pending_spans)
+                source = lookup(
+                    source_spec, (ref.source_id, ref.source_revision), pending_sources
+                )
+                document = lookup(
+                    document_spec, (ref.document_id, ref.revision_id), pending_documents
+                )
+                if span is None or source is None or document is None:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "composition provenance source reference is missing",
+                    )
+                assert isinstance(span, EvidenceSpan)
+                assert isinstance(source, SourceRecord)
+                assert isinstance(document, DocumentRevision)
+                if (
+                    canonical_sha256(span.to_dict()) != ref.span_digest_sha256
+                    or canonical_sha256(source.to_dict()) != ref.source_digest_sha256
+                    or canonical_sha256(document.to_dict()) != ref.revision_digest_sha256
+                    or (span.source_id, span.source_revision, span.document_id, span.revision_id)
+                    != (ref.source_id, ref.source_revision, ref.document_id, ref.revision_id)
+                    or source.document_id != document.document_id
+                    or document.source_id != source.source_id
+                    or document.source_revision != source.source_revision
+                ):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "composition provenance source reference is stale or inconsistent",
+                    )
+
+        for composition in batch.draft_compositions:
+            if composition.project_id != project_id:
+                raise PersistenceError(
+                    PersistenceErrorCode.PROJECT_MISMATCH,
+                    "composition belongs to another project",
+                )
+            draft = lookup(draft_spec, (composition.draft_id,), pending_drafts)
+            if draft is None:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "composition draft was not found",
+                )
+            assert isinstance(draft, ConstitutionDraft)
+            if (
+                draft.project_id != project_id
+                or draft.policy_ref != composition.policy_ref
+                or draft.manifest != composition.manifest
+                or draft.parent_release_id != composition.configuration.parent_release_id
+                or (
+                    composition.configuration.draft_id is not None
+                    and composition.configuration.draft_id != draft.draft_id
+                )
+                or draft_content_digest(draft, composition.sections)
+                != composition.draft_content_sha256
+            ):
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "composition does not match its exact draft content or policy",
+                )
+            if composition.configuration.selection_mode.value == "all_approved_current":
+                if composition.selected_revision_ids != all_approved_current:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "all_approved_current composition selection is stale",
+                    )
+
+            comp_revision_keys: set[tuple[str, str, str, str]] = set()
+            for item in composition.revisions:
+                revision = revisions_by_id.get(item.revision_id)
+                if revision is None or revision.principle_id not in principles:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "composition revision or principle was not found",
+                    )
+                if revision.revision_id in children:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "composition may include only current revisions",
+                    )
+                if revision.review_status.value != "approved":
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "composition may include only approved revisions",
+                    )
+                if (
+                    revision.principle_id != item.principle_id
+                    or canonical_sha256(revision.to_dict()) != item.revision_digest_sha256
+                    or type(revision).__name__ != "PrincipleRevision"
+                ):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "composition revision digest or identity is stale",
+                    )
+                from ..synthesis.models import classify_content_type
+
+                if classify_content_type(revision.type) is not item.section:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "composition revision section is not canonical",
+                    )
+                comp_revision_keys.add(
+                    (
+                        item.principle_id,
+                        item.revision_id,
+                        item.revision_digest_sha256,
+                        item.section.value,
+                    )
+                )
+
+            approved_entries: set[tuple[str, str, str, str]] = set()
+            seen_revision_entries: set[str] = set()
+            for section in composition.sections:
+                for entry in section.entries:
+                    if entry.basis is not CompositionBasis.APPROVED_REVISION:
+                        continue
+                    assert entry.revision_id is not None and entry.principle_id is not None
+                    if entry.revision_id in seen_revision_entries:
+                        raise PersistenceError(
+                            PersistenceErrorCode.REFERENCE_MISMATCH,
+                            "duplicate approved composition entry",
+                        )
+                    seen_revision_entries.add(entry.revision_id)
+                    revision = revisions_by_id.get(entry.revision_id)
+                    if revision is None:
+                        raise PersistenceError(
+                            PersistenceErrorCode.REFERENCE_MISMATCH,
+                            "composition entry revision was not found",
+                        )
+                    expected_pairs = (
+                        (revision.principle_id, entry.principle_id),
+                        (revision.text, entry.text),
+                        (revision.type, entry.content_type),
+                        (revision.modality, entry.modality),
+                        (revision.language, entry.language),
+                        (revision.scope, entry.scope),
+                        (revision.conditions, entry.conditions),
+                        (revision.exceptions, entry.exceptions),
+                        (revision.authority_ref, entry.authority_ref),
+                        (revision.origin.kind, entry.origin_kind),
+                        (revision.label, entry.label),
+                        (revision.title, entry.title),
+                        (
+                            tuple(sorted(revision.origin.evidence_span_ids)),
+                            tuple(sorted(entry.origin_span_ids)),
+                        ),
+                        (canonical_sha256(revision.to_dict()), entry.revision_digest_sha256),
+                    )
+                    if any(left != right for left, right in expected_pairs):
+                        raise PersistenceError(
+                            PersistenceErrorCode.REFERENCE_MISMATCH,
+                            "composition entry was rewritten or is stale for its revision",
+                        )
+                    check_source_refs(entry, entry.source_refs)
+                    approved_entries.add(
+                        (
+                            entry.principle_id,
+                            entry.revision_id,
+                            entry.revision_digest_sha256 or "",
+                            section.section.value,
+                        )
+                    )
+            if approved_entries != comp_revision_keys:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "composition approved entries differ from revision inventory",
+                )
+
+        for report in batch.intrinsic_reports:
+            if report.project_id != project_id:
+                raise PersistenceError(
+                    PersistenceErrorCode.PROJECT_MISMATCH,
+                    "intrinsic report belongs to another project",
+                )
+            draft = lookup(draft_spec, (report.draft_id,), pending_drafts)
+            if draft is None:
+                raise PersistenceError(
+                    PersistenceErrorCode.REFERENCE_MISMATCH,
+                    "intrinsic report draft was not found",
+                )
+            assert isinstance(draft, ConstitutionDraft)
+            composition = None
+            if report.composition_id is not None:
+                composition = lookup(
+                    comp_spec,
+                    (report.composition_id,),
+                    pending_comps,
+                )
+                if composition is None or not isinstance(composition, DraftComposition):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "intrinsic report composition was not found",
+                    )
+                initial_synthesis = bool(batch.drafts or batch.draft_compositions)
+                mismatches = (
+                    composition.project_id != project_id
+                    or composition.draft_id != report.draft_id
+                    or composition.composition_id != report.composition_id
+                    or composition.digest_sha256 != report.composition_digest_sha256
+                    or draft_content_digest(draft, composition.sections)
+                    != report.draft_content_sha256
+                    or composition.configuration.digest_sha256
+                    != report.configuration_sha256
+                    or composition.configuration.rules_version != report.rules_version
+                    or composition.policy_ref != report.policy_ref
+                )
+                if initial_synthesis:
+                    # A brand-new draft/composition must exactly match the
+                    # report' frozen content and policy. Revalidation reports
+                    # against an older immutable composition may instead record
+                    # blocker findings for later draft edits.
+                    mismatches = mismatches or (
+                        composition.draft_content_sha256 != report.draft_content_sha256
+                        or draft.policy_ref != report.policy_ref
+                        or draft.manifest != composition.manifest
+                        or draft.parent_release_id
+                        != composition.configuration.parent_release_id
+                    )
+                if mismatches:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "intrinsic report does not exactly link its composition, draft, config and policy",
+                    )
+            else:
+                if report.draft_content_sha256 != legacy_draft_content_digest(draft):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "legacy draft report content digest is stale",
+                    )
+                if draft.status.value in ("validated", "ready_for_ratification"):
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "legacy draft cannot carry a validated state in synthesis",
+                    )
+
+        if batch.drafts:
+            pending_report_list = list(batch.intrinsic_reports)
+            for draft in batch.drafts:
+                reports_for_draft = [
+                    item for item in pending_report_list if item.draft_id == draft.draft_id
+                ]
+                if len(reports_for_draft) != 1:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "a synthesized draft requires exactly one initial intrinsic report",
+                    )
+                report = reports_for_draft[0]
+                expected_status = "blocked" if report.blocked else "reviewable"
+                if draft.status.value != expected_status:
+                    raise PersistenceError(
+                        PersistenceErrorCode.REFERENCE_MISMATCH,
+                        "draft status does not match its intrinsic report",
+                    )
+
+    def commit_synthesis(
+        self,
+        project_id: str,
+        batch: EntityBatch,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState:
+        if not isinstance(batch, EntityBatch):
+            raise PersistenceError(
+                PersistenceErrorCode.INVALID_BATCH,
+                "batch must be an EntityBatch",
+            )
+        allowed = EntityBatch(
+            drafts=batch.drafts,
+            draft_compositions=batch.draft_compositions,
+            intrinsic_reports=batch.intrinsic_reports,
+        )
+        if batch != allowed or not (
+            batch.draft_compositions or batch.intrinsic_reports
+        ):
+            raise PersistenceError(
+                PersistenceErrorCode.INVALID_BATCH,
+                "commit_synthesis accepts only drafts, compositions and intrinsic reports",
+            )
+        previous = getattr(self, "_allow_synthesis_commit", False)
+        self._allow_synthesis_commit = True
+        try:
+            return self.commit(
+                project_id,
+                batch,
+                expected_revision=expected_revision,
+                expected_digest=expected_digest,
+            )
+        finally:
+            self._allow_synthesis_commit = previous
+
+    def get_draft_composition(
+        self, project_id: str, composition_id: str
+    ) -> DraftComposition:
+        entity = self._get_one(
+            _SPECS_BY_APPEND_ATTR["draft_compositions"],
+            project_id,
+            (composition_id,),
+        )
+        assert isinstance(entity, DraftComposition)
+        return entity
+
+    def get_composition(self, project_id: str, composition_id: str) -> DraftComposition:
+        return self.get_draft_composition(project_id, composition_id)
+
+    def list_draft_compositions(
+        self, project_id: str, *, draft_id: str | None = None
+    ) -> tuple[DraftComposition, ...]:
+        items = self._list_filtered(
+            _SPECS_BY_APPEND_ATTR["draft_compositions"], project_id
+        )
+        return tuple(
+            item
+            for item in items
+            if isinstance(item, DraftComposition)
+            and (draft_id is None or item.draft_id == draft_id)
+        )
+
+    def list_compositions(
+        self, project_id: str, *, draft_id: str | None = None
+    ) -> tuple[DraftComposition, ...]:
+        return self.list_draft_compositions(project_id, draft_id=draft_id)
+
+    def get_intrinsic_validation_report(
+        self, project_id: str, report_id: str
+    ) -> IntrinsicValidationReport:
+        entity = self._get_one(
+            _SPECS_BY_APPEND_ATTR["intrinsic_reports"],
+            project_id,
+            (report_id,),
+        )
+        assert isinstance(entity, IntrinsicValidationReport)
+        return entity
+
+    def get_intrinsic_report(
+        self, project_id: str, report_id: str
+    ) -> IntrinsicValidationReport:
+        return self.get_intrinsic_validation_report(project_id, report_id)
+
+    def list_intrinsic_validation_reports(
+        self,
+        project_id: str,
+        *,
+        draft_id: str | None = None,
+        composition_id: str | None = None,
+        draft_content_sha256: str | None = None,
+    ) -> tuple[IntrinsicValidationReport, ...]:
+        items = self._list_filtered(
+            _SPECS_BY_APPEND_ATTR["intrinsic_reports"], project_id
+        )
+        return tuple(
+            item
+            for item in items
+            if isinstance(item, IntrinsicValidationReport)
+            and (draft_id is None or item.draft_id == draft_id)
+            and (composition_id is None or item.composition_id == composition_id)
+            and (
+                draft_content_sha256 is None
+                or item.draft_content_sha256 == draft_content_sha256
+            )
+        )
+
+    def list_intrinsic_reports(
+        self,
+        project_id: str,
+        *,
+        draft_id: str | None = None,
+        composition_id: str | None = None,
+        draft_content_sha256: str | None = None,
+    ) -> tuple[IntrinsicValidationReport, ...]:
+        return self.list_intrinsic_validation_reports(
+            project_id,
+            draft_id=draft_id,
+            composition_id=composition_id,
+            draft_content_sha256=draft_content_sha256,
         )
 
     # ------------------------------------------------------------------

@@ -5,7 +5,7 @@ from mason import __version__
 from mason.merge import merge
 from mason.chat import chat
 from pathlib import Path
-from typing_extensions import Annotated
+from typing import Annotated
 
 
 # Initialize the Typer app

@@ -207,6 +207,8 @@ class GovernanceStoreMixin:
         """Deny protected writes through the legacy direct commit interface."""
         if not connection.execute('SELECT 1 FROM governance_policies WHERE project_id=? LIMIT 1',(project_id,)).fetchone():
             return
+        if (batch.draft_compositions or batch.intrinsic_reports) and not getattr(self, '_allow_synthesis_commit', False):
+            _error('synthesis artifacts require the synthesis service')
         if batch.decisions:
             _error('decisions must use the governed review command')
         for candidate in batch.candidates + batch.replace_candidates:
@@ -300,6 +302,7 @@ class GovernanceStoreMixin:
                           'open_conflict':DecisionAction.MODIFY,'dismiss_conflict':DecisionAction.REJECT,
                           'activate_relation':DecisionAction.APPROVE,'assign_authority':DecisionAction.ASSIGN_AUTHORITY,'validate_draft':DecisionAction.VALIDATE_DRAFT}
             if action not in action_map: _error('unsupported review action')
+            validated_report = None
             target_id = task.target_id
             if task.target_type == 'principle_revision':
                 if action not in ('approve','reject','assign_authority') or new_revision_id is None: _error('new revision id is required')
@@ -332,6 +335,9 @@ class GovernanceStoreMixin:
                 new = replace(target,status=ConflictStatus.RESOLVED,resolution_summary=justification,
                               resolution_decision_ids=target.resolution_decision_ids+(event_id,))
             elif task.target_type == 'draft' and action == 'validate_draft':
+                from ..synthesis.validation import require_current_intrinsic_report
+                validated_report = require_current_intrinsic_report(self, connection, project_id, target,
+                    allowed_statuses=("reviewable", "validated", "ready_for_ratification"))
                 new = replace(target,status=DraftStatus.VALIDATED,decision_ids=target.decision_ids+(event_id,))
             elif task.target_type == 'principle_revision' and action in ('approve','reject','assign_authority'):
                 status={'approve':ReviewStatus.APPROVED,'reject':ReviewStatus.REJECTED,'assign_authority':ReviewStatus.PROPOSED}[action]
@@ -341,7 +347,9 @@ class GovernanceStoreMixin:
             else:
                 _error('action is incompatible with target')
             is_revision = task.target_type == 'principle_revision'
-            if new is not None and not is_revision: self._check_replacement_transition(target,new)
+            revalidation = (task.target_type == 'draft' and action == 'validate_draft' and
+                            target.status in (DraftStatus.VALIDATED, DraftStatus.READY_FOR_RATIFICATION))
+            if new is not None and not is_revision and not revalidation: self._check_replacement_transition(target,new)
             self._gov_write_core(connection,project_id,_SPECS_BY_APPEND_ATTR['decisions'],decision,
                                  append=True,project_revision=project_row['revision']+1)
             if new is not None:
@@ -362,8 +370,12 @@ class GovernanceStoreMixin:
                 self._gov_append_artifact(connection, project_id, transformation.transformation_id, transformation)
             self._gov_validate_snapshot(connection,project_id,project_row)
             connection.execute('UPDATE governance_tasks SET state=? WHERE project_id=? AND task_id=?',('decided',project_id,task_id))
-            self._gov_event(connection,project_id,event_id,task_id,actor_id,'decided',
-                {'action':action,'target_digest':digest,'policy_digest':policy.digest_sha256,'decision_id':event_id})
+            details = {'action':action,'target_digest':digest,'policy_digest':policy.digest_sha256,'decision_id':event_id}
+            if validated_report is not None:
+                details['intrinsic_report_id'] = validated_report.report_id
+                details['intrinsic_report_sha256'] = canonical_sha256(validated_report.to_dict())
+                details['draft_content_sha256'] = validated_report.draft_content_sha256
+            self._gov_event(connection,project_id,event_id,task_id,actor_id,'decided', details)
             return self._gov_bump(connection,project_row)
 
     def _gov_artifact(self, connection, project_id, artifact_id, cls):

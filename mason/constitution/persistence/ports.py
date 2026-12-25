@@ -21,6 +21,7 @@ from ..core.validation import ConstitutionSnapshot
 from ..extraction.models import EvidenceAssessment, GapSuggestion
 from ..normalization.models import NormalizationRun
 from ..conflicts.models import ConflictRun, WitnessRecord
+from ..synthesis.models import DraftComposition, IntrinsicValidationReport
 from .errors import PersistenceError, PersistenceErrorCode
 from .runs import RunCreate, RunOutputRef, RunRecord, RunStatus, RunUsage
 
@@ -70,6 +71,8 @@ class EntityBatch:
     normalization_runs: tuple[NormalizationRun, ...] = ()
     conflict_runs: tuple[ConflictRun, ...] = ()
     conflict_witnesses: tuple[WitnessRecord, ...] = ()
+    draft_compositions: tuple[DraftComposition, ...] = ()
+    intrinsic_reports: tuple[IntrinsicValidationReport, ...] = ()
     replace_principles: tuple[PrincipleIdentity, ...] = ()
     replace_candidates: tuple[Candidate, ...] = ()
     replace_relations: tuple[Relation, ...] = ()
@@ -93,6 +96,8 @@ class EntityBatch:
             ("normalization_runs", NormalizationRun),
             ("conflict_runs", ConflictRun),
             ("conflict_witnesses", WitnessRecord),
+            ("draft_compositions", DraftComposition),
+            ("intrinsic_reports", IntrinsicValidationReport),
             ("replace_principles", PrincipleIdentity),
             ("replace_candidates", Candidate),
             ("replace_relations", Relation),
@@ -132,6 +137,8 @@ class EntityBatch:
                 self.normalization_runs,
                 self.conflict_runs,
                 self.conflict_witnesses,
+                self.draft_compositions,
+                self.intrinsic_reports,
                 self.replace_principles,
                 self.replace_candidates,
                 self.replace_relations,
@@ -247,6 +254,36 @@ class ConstitutionRepository(Protocol):
     def get_draft(self, project_id: str, draft_id: str) -> ConstitutionDraft: ...
 
     def list_drafts(self, project_id: str) -> tuple[ConstitutionDraft, ...]: ...
+
+    def get_draft_composition(
+        self, project_id: str, composition_id: str
+    ) -> DraftComposition: ...
+
+    def list_draft_compositions(
+        self, project_id: str, *, draft_id: str | None = None
+    ) -> tuple[DraftComposition, ...]: ...
+
+    def get_intrinsic_validation_report(
+        self, project_id: str, report_id: str
+    ) -> IntrinsicValidationReport: ...
+
+    def list_intrinsic_validation_reports(
+        self,
+        project_id: str,
+        *,
+        draft_id: str | None = None,
+        composition_id: str | None = None,
+        draft_content_sha256: str | None = None,
+    ) -> tuple[IntrinsicValidationReport, ...]: ...
+
+    def commit_synthesis(
+        self,
+        project_id: str,
+        batch: EntityBatch,
+        *,
+        expected_revision: int | None = None,
+        expected_digest: str | None = None,
+    ) -> RepositoryState: ...
 
     def close(self) -> None: ...
 
