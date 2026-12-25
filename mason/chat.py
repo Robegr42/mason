@@ -1,5 +1,3 @@
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
 import typer
 from rich.console import Console
 
@@ -16,6 +14,9 @@ def chat(
     """
     Simple chat command to generate text from a model using its specific chat template.
     """
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
     console.print(f"[bold blue]Loading model from:[/bold blue] {model_path}")
 
     try:

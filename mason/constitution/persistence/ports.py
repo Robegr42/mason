@@ -20,6 +20,7 @@ from ..core.models import (
 from ..core.validation import ConstitutionSnapshot
 from ..extraction.models import EvidenceAssessment, GapSuggestion
 from ..normalization.models import NormalizationRun
+from ..conflicts.models import ConflictRun, WitnessRecord
 from .errors import PersistenceError, PersistenceErrorCode
 from .runs import RunCreate, RunOutputRef, RunRecord, RunStatus, RunUsage
 
@@ -67,6 +68,8 @@ class EntityBatch:
     evidence_assessments: tuple[EvidenceAssessment, ...] = ()
     gap_suggestions: tuple[GapSuggestion, ...] = ()
     normalization_runs: tuple[NormalizationRun, ...] = ()
+    conflict_runs: tuple[ConflictRun, ...] = ()
+    conflict_witnesses: tuple[WitnessRecord, ...] = ()
     replace_principles: tuple[PrincipleIdentity, ...] = ()
     replace_candidates: tuple[Candidate, ...] = ()
     replace_relations: tuple[Relation, ...] = ()
@@ -88,6 +91,8 @@ class EntityBatch:
             ("evidence_assessments", EvidenceAssessment),
             ("gap_suggestions", GapSuggestion),
             ("normalization_runs", NormalizationRun),
+            ("conflict_runs", ConflictRun),
+            ("conflict_witnesses", WitnessRecord),
             ("replace_principles", PrincipleIdentity),
             ("replace_candidates", Candidate),
             ("replace_relations", Relation),
@@ -125,6 +130,8 @@ class EntityBatch:
                 self.evidence_assessments,
                 self.gap_suggestions,
                 self.normalization_runs,
+                self.conflict_runs,
+                self.conflict_witnesses,
                 self.replace_principles,
                 self.replace_candidates,
                 self.replace_relations,
@@ -328,6 +335,15 @@ class PersistenceStore(ConstitutionRepository, RunStore, Protocol):
         expected_revision: int | None = None,
         expected_digest: str | None = None,
     ) -> RepositoryState: ...
+
+    def get_conflict_witness(self, project_id: str, witness_id: str) -> WitnessRecord: ...
+
+    def list_conflict_witnesses(self, project_id: str, *, run_id: str | None = None,
+                                analysis_id: str | None = None) -> tuple[WitnessRecord, ...]: ...
+
+    def get_conflict_run(self, project_id: str, run_id: str) -> ConflictRun: ...
+
+    def list_conflict_runs(self, project_id: str) -> tuple[ConflictRun, ...]: ...
 
     def get_normalization_run(
         self, project_id: str, run_id: str

@@ -146,3 +146,11 @@ with SQLiteStore("constitution.sqlite3") as store:
 - No hay integración todavía con CLI, Task API, YAML, tracker experimental ni BeaverDB. El puente de métricas deberá consumir estos puertos más adelante.
 - Las evaluaciones y sugerencias de vacío no se incluyen en `ConstitutionSnapshot` ni aprueban candidatos; su semántica y límites están en `docs/constitution/verification.md`.
 - Los runs de normalización conservan vistas, pares, clusters y reporte como un solo artefacto inmutable; no fusionan candidatos ni crean relaciones normativas. Ver `docs/constitution/normalization.md`.
+
+## Análisis de conflictos CAI-09
+
+La migración física `0004` añade `conflict_runs`, artefactos inmutables confirmados con sus registros sospechados mediante un lote y CAS de digest; `0005` añade evaluaciones de testigos append-only con referencias al análisis. El run completado referencia el digest del artefacto; las limitaciones y recuperación están en `conflicts.md`.
+
+## Gobernanza local CAI-10
+
+La migración física `0006` añade políticas, cola, eventos y artefactos editoriales con CAS. En proyectos gobernados la API de persistencia bloquea escrituras normativas directas; la autorización local y sus límites están en `governance.md`.

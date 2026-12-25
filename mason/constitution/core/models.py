@@ -152,6 +152,9 @@ class DecisionTargetType(str, Enum):
     RELATION = "relation"
     CONFLICT = "conflict"
     DRAFT = "draft"
+    NORMALIZATION_SUGGESTION = "normalization_suggestion"
+    CASE = "case"
+    TASK = "task"
 
 
 class DecisionAction(str, Enum):

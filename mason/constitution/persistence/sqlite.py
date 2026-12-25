@@ -39,6 +39,8 @@ from ..extraction.models import (
     GapSuggestion,
 )
 from ..normalization.models import NormalizationRun
+from ..conflicts.models import ConflictRun, WitnessRecord
+from ..governance.store import GovernanceStoreMixin
 from ..core.validation import (
     ConstitutionSnapshot,
     validate_candidate_transition,
@@ -221,6 +223,12 @@ _SPECS: tuple[_EntitySpec, ...] = (
         immutable=True,
         in_snapshot=False,
     ),
+    _EntitySpec(append_attr="conflict_runs", replace_attr=None, table="conflict_runs",
+        cls=ConflictRun, entity_type="conflict_run", key_columns=("run_id",),
+        key_attrs=("run_id",), immutable=True, in_snapshot=False),
+    _EntitySpec(append_attr="conflict_witnesses", replace_attr=None, table="conflict_witnesses",
+        cls=WitnessRecord, entity_type="conflict_witness", key_columns=("witness_id",),
+        key_attrs=("witness_id",), immutable=True, in_snapshot=False),
 )
 
 _SPECS_BY_APPEND_ATTR = {spec.append_attr: spec for spec in _SPECS}
@@ -236,7 +244,7 @@ _CORE_ENTITY_TYPES = {
     ConstitutionDraft,
 }
 _CONTRACT_ENTITY_TYPES = {SourceRecord, DocumentRevision, EvidenceSpan}
-_EXTRACTION_ENTITY_TYPES = {EvidenceAssessment, GapSuggestion, NormalizationRun}
+_EXTRACTION_ENTITY_TYPES = {EvidenceAssessment, GapSuggestion, NormalizationRun, ConflictRun, WitnessRecord}
 
 
 def _utc_now() -> str:
@@ -262,7 +270,7 @@ class _PlannedWrite:
     sequence: int
 
 
-class SQLiteStore:
+class SQLiteStore(GovernanceStoreMixin):
     """Repositorio y RunStore locales respaldados por un archivo SQLite."""
 
     def __init__(
@@ -572,7 +580,7 @@ class SQLiteStore:
             ).fetchall()
             # Version 3 adds derived artifacts. An empty table must not change
             # the digest of a project persisted under physical schema v2.
-            if spec.table == "normalization_runs" and not rows:
+            if spec.table in ("normalization_runs", "conflict_runs", "conflict_witnesses") and not rows:
                 continue
             sections[spec.table] = [
                 {
@@ -584,6 +592,18 @@ class SQLiteStore:
                 }
                 for row in rows
             ]
+        governance = {}
+        for table, columns, order in (
+            ("governance_policies", "sequence, policy_digest", "sequence"),
+            ("governance_tasks", "task_id, state, assigned_actor, target_digest, policy_digest, canonical_json", "task_id"),
+            ("governance_events", "sequence, digest_sha256", "sequence"),
+            ("governance_artifacts", "artifact_id, digest_sha256", "artifact_id"),
+        ):
+            rows = connection.execute(f"SELECT {columns} FROM {table} WHERE project_id=? ORDER BY {order}", (project_id,)).fetchall()
+            if rows:
+                governance[table] = [{key: (sha256_bytes(bytes(r[key])) if key == "canonical_json" else r[key]) for key in r.keys()} for r in rows]
+        if governance:
+            sections["governance"] = governance
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],
@@ -760,6 +780,46 @@ class SQLiteStore:
                 PersistenceErrorCode.INVALID_BATCH,
                 "batch must contain at least one entity",
             )
+        if batch.conflict_runs:
+            from ..graph import build_graph
+            from ..conflicts.service import _graph_content
+            if expected_digest is None or len(batch.conflict_runs) != 1:
+                raise PersistenceError(PersistenceErrorCode.INVALID_BATCH, "conflict analysis requires one run and a state digest CAS")
+            graph = build_graph(self, project_id,
+                max_nodes=max(500, len(self.list_principle_revisions(project_id))),
+                max_edges=max(2000, len(self.list_relations(project_id))))
+            artifact = batch.conflict_runs[0]
+            graph_nodes = {n.revision_id: n for n in graph.nodes}
+            graph_edges = {e.relation_id: e for e in graph.edges}
+            for analysis in artifact.analyses:
+                if any(revision_id not in graph_nodes or not graph_nodes[revision_id].current
+                       for revision_id in analysis.revision_ids):
+                    raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict revisions unavailable")
+                refs = {r.span_id: r for revision_id in analysis.revision_ids
+                        for r in graph_nodes[revision_id].source_refs}
+                if tuple(sorted(refs.values(), key=lambda x: x.span_id)) != analysis.source_refs:
+                    raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict source references differ")
+                expected_relations = tuple(sorted((edge.relation_id, edge.relation_digest_sha256)
+                    for edge in graph_edges.values() if edge.current and edge.status.value not in ("rejected", "obsolete")
+                    and {edge.from_revision_id, edge.to_revision_id} == set(analysis.revision_ids)))
+                if analysis.relation_refs != expected_relations:
+                    raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict relation references differ")
+            if (graph.project_state_digest_sha256 != expected_digest or artifact.input_sha256 != graph.digest_sha256
+                    or artifact.graph_content_sha256 != _graph_content(graph)):
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict graph input mismatch")
+            allowed = EntityBatch(conflicts=batch.conflicts, conflict_runs=batch.conflict_runs)
+            if batch != allowed:
+                raise PersistenceError(PersistenceErrorCode.INVALID_BATCH, "conflict batch cannot mutate graph inputs")
+        witness_graph = None
+        if batch.conflict_witnesses:
+            from ..graph import build_graph
+            if expected_digest is None or batch != EntityBatch(conflict_witnesses=batch.conflict_witnesses):
+                raise PersistenceError(PersistenceErrorCode.INVALID_BATCH, "witnesses require a dedicated state digest CAS commit")
+            witness_graph = build_graph(self, project_id,
+                max_nodes=max(500, len(self.list_principle_revisions(project_id))),
+                max_edges=max(2000, len(self.list_relations(project_id))))
+            if witness_graph.project_state_digest_sha256 != expected_digest:
+                raise PersistenceError(PersistenceErrorCode.STALE_REVISION, "witness graph changed")
         now = self._clock()
         with self._transaction() as connection:
             project_row = self._require_project_row(connection, project_id)
@@ -770,6 +830,7 @@ class SQLiteStore:
                 expected_digest,
             )
             project = self._decode_project(project_row)
+            self._gov_guard_batch(connection, project_id, batch)
 
             # Cargar mapas existentes para validar tanto duplicados como el
             # snapshot resultante antes de escribir nada.
@@ -895,6 +956,8 @@ class SQLiteStore:
 
             self._validate_extraction_references(connection, project_id, batch)
             self._validate_normalization_references(connection, project_id, batch)
+            self._validate_conflict_run_references(connection, project_id, batch)
+            self._validate_witness_references(connection, project_id, batch, graph=witness_graph)
 
             # Aplicar cambios al mapa del snapshot y validar el agregado.
             for item in planned:
@@ -1816,6 +1879,88 @@ class SQLiteStore:
             expected_revision=expected_revision,
             expected_digest=expected_digest,
         )
+
+    def _validate_conflict_run_references(self, connection, project_id, batch):
+        for artifact in batch.conflict_runs:
+            row = self._run_row(connection, project_id, artifact.run_id)
+            if row is None:
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict run missing")
+            run = self._decode_run_row(row, project_id=project_id, run_id=artifact.run_id)
+            if (run.kind != "conflict-analysis" or run.status is not RunStatus.RUNNING or
+                (run.input_sha256, run.config_sha256, run.policy_sha256) !=
+                (artifact.input_sha256, artifact.config_sha256, artifact.policy_sha256)):
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict run mismatch")
+            records = {x.conflict_id: x for x in batch.conflicts}
+            if set(records) != {analysis.conflict_id for analysis in artifact.analyses}:
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict records differ from analysis")
+            for analysis in artifact.analyses:
+                record = records.get(analysis.conflict_id)
+                if (record is None or record.revision_ids != analysis.revision_ids or
+                    record.kind != analysis.kind or record.status.value != "suspected" or
+                    record.severity != analysis.severity or record.applicability != analysis.applicability or
+                    record.options != tuple(item.action for item in analysis.suggestions) or
+                    record.uncertainty_notes != "Hallazgo provisional; compatibilidad y autoridad no verificadas." or
+                    record.witness_condition is not None or record.resolution_summary is not None):
+                    raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict record mismatch")
+                for revision_id, digest in zip(analysis.revision_ids, analysis.revision_digests):
+                    revision = self._require_reference(connection, _SPECS_BY_APPEND_ATTR["revisions"], project_id, (revision_id,), {}, "conflict revision")
+                    if canonical_sha256(revision.to_dict()) != digest:
+                        raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "conflict revision mismatch")
+
+    def _validate_witness_references(self, connection, project_id, batch, *, graph=None):
+        if not batch.conflict_witnesses:
+            return
+        from ..conflicts.service import _graph_content
+        from ..conflicts.witness import verify_witness
+        if graph is None:
+            raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "witness graph required")
+        for record in batch.conflict_witnesses:
+            if record.schema_version != '1.1':
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "new witnesses require verifiable assumptions")
+            artifact = self._require_reference(connection, _SPECS_BY_APPEND_ATTR["conflict_runs"],
+                project_id, (record.run_id,), {}, "witness analysis run")
+            run_row = self._run_row(connection, project_id, record.run_id)
+            if run_row is None:
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "witness run missing")
+            run = self._decode_run_row(run_row, project_id=project_id, run_id=record.run_id)
+            if (run.kind != "conflict-analysis" or run.status is not RunStatus.COMPLETED or
+                (run.input_sha256, run.config_sha256, run.policy_sha256) !=
+                (artifact.input_sha256, artifact.config_sha256, artifact.policy_sha256) or
+                not any(item.artifact_type == "conflict-run" and item.artifact_id == record.run_id and
+                        item.digest_sha256 == artifact.digest_sha256 for item in run.outputs) or
+                artifact.graph_content_sha256 != _graph_content(graph)):
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "witness run is incomplete or historical")
+            analysis = next((a for a in artifact.analyses if a.analysis_id == record.witness.analysis_id), None)
+            if analysis is None or analysis.revision_ids != record.witness.revision_ids:
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "witness analysis mismatch")
+            try:
+                checked = verify_witness(analysis, graph, scope=record.witness.scope,
+                    facts=record.base_facts, predicates=record.witness.predicates,
+                    condition_truth={(rid, clause): truth for rid, clause, truth in record.condition_truth},
+                    exception_truth={(rid, clause): truth for rid, clause, truth in record.exception_truth})
+            except (ValueError, TypeError) as exc:
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "invalid witness assumptions") from exc
+            if checked != record.witness:
+                raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "witness differs from verified assumptions")
+
+    def get_conflict_witness(self, project_id: str, witness_id: str) -> WitnessRecord:
+        entity = self._get_one(_SPECS_BY_APPEND_ATTR["conflict_witnesses"], project_id, (witness_id,))
+        assert isinstance(entity, WitnessRecord)
+        return entity
+
+    def list_conflict_witnesses(self, project_id: str, *, run_id: str | None = None,
+                                analysis_id: str | None = None) -> tuple[WitnessRecord, ...]:
+        items = self._list_filtered(_SPECS_BY_APPEND_ATTR["conflict_witnesses"], project_id)
+        return tuple(x for x in items if (run_id is None or x.run_id == run_id)
+                     and (analysis_id is None or x.witness.analysis_id == analysis_id))
+
+    def get_conflict_run(self, project_id: str, run_id: str) -> ConflictRun:
+        entity = self._get_one(_SPECS_BY_APPEND_ATTR["conflict_runs"], project_id, (run_id,))
+        assert isinstance(entity, ConflictRun)
+        return entity
+
+    def list_conflict_runs(self, project_id: str) -> tuple[ConflictRun, ...]:
+        return tuple(self._list_filtered(_SPECS_BY_APPEND_ATTR["conflict_runs"], project_id))
 
     def get_normalization_run(
         self, project_id: str, run_id: str
