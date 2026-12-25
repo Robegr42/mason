@@ -625,6 +625,24 @@ class SQLiteStore(GovernanceStoreMixin):
                 release_state[table] = [dict(r) for r in rows]
         if release_state:
             sections["releases"] = release_state
+        preferences = {}
+        for table, key in (("preference_pairs", "pair_id"), ("preference_annotations", "annotation_id"),
+                           ("preference_consent_events", "event_id"), ("preference_datasets", "dataset_id")):
+            rows = connection.execute(f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}", (project_id,)).fetchall()
+            if rows:
+                preferences[table] = [dict(row) for row in rows]
+        if preferences:
+            sections["preferences"] = preferences
+        icai = {}
+        rows = connection.execute("SELECT run_id, digest_sha256 FROM icai_generations WHERE project_id=? ORDER BY run_id", (project_id,)).fetchall()
+        if rows:
+            icai["icai_generations"] = [dict(row) for row in rows]
+        for table in ("icai_experiments", "icai_test_openings", "icai_results"):
+            rows = connection.execute(f"SELECT experiment_id, digest_sha256 FROM {table} WHERE project_id=? ORDER BY experiment_id", (project_id,)).fetchall()
+            if rows:
+                icai[table] = [dict(row) for row in rows]
+        if icai:
+            sections["icai"] = icai
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],
@@ -801,6 +819,8 @@ class SQLiteStore(GovernanceStoreMixin):
                 PersistenceErrorCode.INVALID_BATCH,
                 "batch must contain at least one entity",
             )
+        from ..icai.experiment import validate_feedback_candidates
+        validate_feedback_candidates(self, project_id, batch.candidates, expected_digest)
         if (batch.draft_compositions or batch.intrinsic_reports) and not getattr(
             self, "_allow_synthesis_commit", False
         ):
@@ -870,6 +890,13 @@ class SQLiteStore(GovernanceStoreMixin):
                     _entity_key_values(spec, entity): entity
                     for entity in entities
                 }
+
+            for candidate in batch.replace_candidates:
+                old = snapshot_maps["candidates"].get((candidate.candidate_id,))
+                if old is not None and (old.origin.kind is OriginKind.FEEDBACK or candidate.origin.kind is OriginKind.FEEDBACK):
+                    if old.origin != candidate.origin:
+                        raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH,
+                                               "feedback candidate origin is immutable")
 
             planned: list[_PlannedWrite] = []
             next_sequence = (

@@ -1,6 +1,6 @@
 # CAI-13 — Captura de preferencias, razones y particiones
 
-**Estado:** planificado; implementación no iniciada.
+**Estado:** implementado con límites; ver `docs/constitution/preferences.md`.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §5.1 (`PreferenceRecord`), §9.1, §11.4 y §17 (CAI-13).
 
@@ -58,3 +58,6 @@ El checkout no tiene `PreferenceRecord`, almacén de preferencias ni asignación
 - No conectar preferencias con SFT/DPO todavía: CAI-21 definirá ese contrato junto al consumidor y los permisos de entrenamiento.
 
 **Criterio de terminado:** pares y anotaciones reproducibles, consentidos y separados por grupos quedan disponibles para CAI-14 sin fugas de test ni conversiones binarias indebidas. No se induce ni ratifica una norma.
+
+
+**Resultado:** captura local con migración `0009`, consentimientos append-only, importación JSONL y CLI, manifiestos congelados y lectura restringida por finalidad. La suite acumulada pasó con 235 pruebas; `compileall`, `uv lock --check` y `git diff --check` pasaron. Los límites de identidad, privacidad local, representatividad y exportación DPO permanecen vigentes.

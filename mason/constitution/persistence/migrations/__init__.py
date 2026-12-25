@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..errors import PersistenceError, PersistenceErrorCode
-from . import m0001_initial, m0002_assessments_gaps, m0003_normalization, m0004_conflicts, m0005_witnesses, m0006_governance, m0007_synthesis, m0008_releases
+from . import m0001_initial, m0002_assessments_gaps, m0003_normalization, m0004_conflicts, m0005_witnesses, m0006_governance, m0007_synthesis, m0008_releases, m0009_preferences, m0010_icai
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -38,6 +38,8 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=m0006_governance.VERSION, name=m0006_governance.NAME, statements=m0006_governance.STATEMENTS),
     Migration(version=m0007_synthesis.VERSION, name=m0007_synthesis.NAME, statements=m0007_synthesis.STATEMENTS),
     Migration(version=m0008_releases.VERSION, name=m0008_releases.NAME, statements=m0008_releases.STATEMENTS),
+    Migration(version=m0009_preferences.VERSION, name=m0009_preferences.NAME, statements=m0009_preferences.STATEMENTS),
+    Migration(version=m0010_icai.VERSION, name=m0010_icai.NAME, statements=m0010_icai.STATEMENTS),
 )
 
 CURRENT_PHYSICAL_SCHEMA_VERSION = max(item.version for item in MIGRATIONS)

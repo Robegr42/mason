@@ -1,0 +1,18 @@
+# ICAI offline: inducción inversa
+
+CAI-14 propone hipótesis revisables a partir de preferencias binarias. No identifica los valores reales de las personas, no produce autoridad normativa y no modifica releases. El experimento usa el manifiesto congelado de CAI-13 y comprueba consentimiento y vigencia en cada acceso.
+
+## Flujo por API
+
+1. `icai.generation.generate` lee `train` con finalidad `generation`, muestrea de forma reproducible por familia, ámbito, idioma y origen, y excluye del objetivo binario `tie`, `abstain`, `both_bad` y `not_applicable`. Persiste las exclusiones, los digests de la muestra y sus metadatos de diversidad. `T_ICAI_01` trata los pares como datos no confiables; valida JSON y referencias de soporte o contraejemplo contra la muestra. Solo acepta `FakeProvider` local, usa `ProviderExecutor` y registra el run. No usa caché para datos de preferencias.
+2. `icai.experiment.freeze` comprueba el output del run y la vigencia de train, evalúa hipótesis en `dev`, conserva clusters exactos con todos sus miembros y contraejemplos, y escoge representantes con mejora respecto del baseline, cobertura y diversidad de ámbito. El experimento y la configuración del predictor se congelan con CAS. El predictor recibe contenido de los pares y criterios, sin votos, identificadores ni origen del anotador.
+3. `evaluate_test_once` exige el mismo actor y las identidades declaradas de predictor y baseline. Registra de forma persistente una apertura única por experimento antes de leer test; incluso una falla o retirada de consentimiento consume la apertura. Calcula ambos resultados con el conjunto congelado, incluidos inversión A/B y denominadores; `None` significa tasa indefinida. El resultado se guarda en SQLite y se vincula al RunStore. Una interrupción entre ambas escrituras puede dejar un run en curso pese al resultado persistido; no habilita una segunda apertura.
+4. `materialize` crea únicamente candidatos `PROPOSED` a partir de representantes seleccionados, con referencias exactas al soporte train y al run generador. El commit exige CAS por digest y comprueba que el manifiesto siga vigente. El linaje de feedback no se puede alterar por reemplazo. La revisión y cualquier adopción posterior corresponden a la gobernanza existente.
+
+Las métricas incluyen aciertos y errores entre predicciones aplicables, cobertura sobre votos binarios, abstención, exclusiones, efecto de inversión de posición y desglose por origen. La exactitud sin casos aplicables es indefinida. Los desgloses pequeños requieren cautela por privacidad y sesgo; el fixture determinista comprueba el mecanismo, no su calidad en una población.
+
+## Límites
+
+La identidad del actor y la identidad declarada de un predictor son controles locales, no autenticación ni garantía criptográfica de su código o estado. El servicio de preferencias también permite a un actor autorizado leer test directamente con confirmación; la apertura única se aplica al flujo ICAI por experimento, no impide que una persona con acceso local consulte el almacén por fuera. El predictor debe ser determinista y no retener datos entre llamadas; no existe aislamiento de proceso. El almacén SQLite no está cifrado y no realiza borrado físico al retirar consentimiento. Los experimentos previos se vuelven históricos cuando cambian datos o consentimiento.
+
+La selección usa una regla simple y explícita, no calibración humana ni juez semántico; los clusters solo agrupan texto y condiciones equivalentes bajo normalización de espacios y mayúsculas. No hay embeddings, proveedor remoto, web, ratificación automática ni exportador DPO. Una apertura fallida no se puede reanudar. La revisión humana sigue siendo necesaria.

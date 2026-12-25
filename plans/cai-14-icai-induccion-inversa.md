@@ -1,6 +1,6 @@
 # CAI-14 — ICAI base e inducción inversa de preferencias
 
-**Estado:** planificado; implementación no iniciada.
+**Estado:** implementado offline; límites y flujo en `docs/constitution/icai.md`. Suite completa con `.venv` Python 3.13: 252 pruebas OK.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §6.3 (T-ICAI-01), §9.2–9.4, §11.4 y §17 (CAI-14).
 

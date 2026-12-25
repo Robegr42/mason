@@ -54,3 +54,7 @@ Mantener el README y las especificaciones alineados con las decisiones aprobadas
 - CAI-12 incorpora `mason/constitution/releases/`, migración `0008`, ratificación humana local y compilación reproducible; ver `docs/constitution/releases.md`. La publicación pública permanece deshabilitada sin un contrato de permisos y redacción.
 
 - El gate offline CAI-12 también incluye extracción implícita y normalización reales y una demostración sintética reanudable `mason constitution mvp-demo`; las decisiones siguen siendo explícitas. Ver `docs/constitution/releases.md`.
+
+- CAI-13 añade captura local de preferencias, consentimiento y splits congelados en `mason/constitution/preferences/` y migración `0009`. Ver `docs/constitution/preferences.md`; no hay exportador DPO ni autenticación multiusuario.
+
+- CAI-14 añade bloques ICAI offline en `mason/constitution/icai/`, con plantilla `T-ICAI-01`, selección por dev y apertura única de test por experimento en la migración `0010`. Solo usa `FakeProvider`; ver `docs/constitution/icai.md` para límites de aislamiento y revisión.

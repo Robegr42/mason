@@ -200,3 +200,44 @@ def mvp_record_conflict(database: str, conflict_id: str, revision_ids: str, kind
         result = record_conflict(store, conflict_id, tuple(x.strip() for x in revision_ids.split(',') if x.strip()),
                                  kind=kind, severity=severity, description=description)
         typer.echo(json.dumps(result.to_dict(), ensure_ascii=False))
+
+
+preferences_app = typer.Typer(no_args_is_help=True, help='Captura y particiones locales de preferencias.')
+constitution_app.add_typer(preferences_app, name='preferences')
+
+
+@preferences_app.command('import-jsonl')
+def preferences_import(database: str, project: str, path: str, expected_revision: int):
+    from ..preferences import import_jsonl
+    with SQLiteStore(database) as store:
+        state=import_jsonl(store,project,path,expected_revision=expected_revision)
+        typer.echo(json.dumps({'revision':state.revision,'digest':state.digest_sha256}))
+
+
+@preferences_app.command('summary')
+def preferences_summary(database: str, project: str, actor: str, purpose: str):
+    from ..preferences import summary
+    with SQLiteStore(database) as store:
+        typer.echo(json.dumps(summary(store,project,actor_id=actor,purpose=purpose)))
+
+
+@preferences_app.command('freeze')
+def preferences_freeze(database: str, project: str, dataset: str, actor: str, seed: str, expected_revision: int,
+                       group_by_actor: bool = typer.Option(False, '--group-by-actor'),
+                       group_by_document: bool = typer.Option(True, '--group-by-document/--no-group-by-document')):
+    from ..preferences import create_dataset
+    with SQLiteStore(database) as store:
+        result=create_dataset(store,project,dataset,seed=seed,actor_id=actor,
+            group_by_actor=group_by_actor,group_by_document=group_by_document,expected_revision=expected_revision)
+        typer.echo(json.dumps({'dataset_id':result.dataset_id,'digest':result.digest_sha256,
+            'counts':[list(x) for x in result.counts if x[0] != 'test'],
+            'test_count':sum(x[4] for x in result.counts if x[0] == 'test')}))
+
+
+@preferences_app.command('split-summary')
+def preferences_split_summary(database: str, project: str, dataset: str, digest: str, actor: str,
+                              split: str, use: str, confirmatory: bool = typer.Option(False, '--confirmatory')):
+    from ..preferences import read_split
+    with SQLiteStore(database) as store:
+        items=read_split(store,project,dataset,manifest_digest=digest,split=split,use=use,actor_id=actor,confirmatory=confirmatory)
+        typer.echo(json.dumps({'count':len(items),'split':split,'use':use}))

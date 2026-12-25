@@ -528,6 +528,8 @@ class ProviderExecutor:
         self,
         request: GenerationRequest,
         provider: Provider,
+        *,
+        payload_validator: Callable[[object], None] | None = None,
     ) -> ExecutionResult:
         if not isinstance(request, GenerationRequest):
             raise ProviderError(
@@ -676,6 +678,8 @@ class ProviderExecutor:
                     spans_sorted=spans_sorted,
                     state=state,
                 )
+            if payload_validator is not None:
+                payload_validator(payload)
         except ProviderError as exc:
             failure = exc
 

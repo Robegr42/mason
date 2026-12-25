@@ -130,7 +130,7 @@ with SQLiteStore("constitution.sqlite3") as store:
 
 ## Migraciones, integridad y recuperación
 
-- La versión física actual es `8` (migraciones `0001` a `0008`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
+- La versión física actual es `10` (migraciones `0001` a `0010`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
 - Abrir un almacén aplica solo migraciones pendientes dentro de una transacción. Reabrir uno ya migrado es idempotente y no reescribe datos.
 - Una versión física mayor que la soportada produce `UNSUPPORTED_STORE_SCHEMA`. Tablas sin versión registrada, versión no entera o negativa, o fallo al aplicar migraciones producen `CORRUPT_STORE`.
 - Cada lectura verifica payload, digest, decodificación estricta, `record_type`, identidad de fila y recanonicalización; una alteración produce `CORRUPT_RECORD`.
@@ -162,3 +162,9 @@ La migración `0007` añade composiciones e informes intrínsecos inmutables. La
 ## Releases CAI-12
 
 La migración `0008` añade releases y ratificaciones inmutables, eventos, vínculo de política y puntero activo versionado. La ratificación y activación se confirman en una sola transacción CAS; el historial no se reescribe. Los detalles de comprobación, exportación y límites están en `releases.md`.
+
+## Preferencias CAI-13
+
+La migración `0009` añade pares, anotaciones, cambios de consentimiento y manifiestos append-only con CAS. El digest de proyecto incorpora las filas nuevas; los almacenes sin preferencias conservan su digest previo. El acceso por finalidad y split está en `preferences.md`; SQLite sigue siendo almacenamiento local sin cifrado.
+
+La migración física `0010` añade generaciones y experimentos ICAI congelados, aperturas únicas de test y resultados append-only. Estas filas participan en el digest de estado y usan CAS. Un fallo después de registrar la apertura consume test para ese experimento; las transiciones de RunStore son separadas de la escritura del artefacto. Ver [ICAI](icai.md).
