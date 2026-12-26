@@ -30,6 +30,7 @@ from mason.contracts.errors import ContractError
 
 from ..core.diagnostics import Diagnostic, DiagnosticSeverity, ValidationError
 from ..core.fields import (
+    require_bool,
     require_id,
     require_int,
     require_optional_hash,
@@ -65,6 +66,7 @@ from .validation import (
     validate_payload,
     validate_structured_response,
 )
+from .transmission import EvaluationTransmission, TransmissionInput
 
 _SECRET_KEY_SUBSTRINGS = (
     "apikey",
@@ -283,6 +285,8 @@ class GenerationRequest:
     output_artifact_id: str | None = None
     should_cancel: Callable[[], bool] | None = None
     limits: ExecutionLimits = field(default_factory=ExecutionLimits)
+    evaluation_transmission: EvaluationTransmission | None = None
+    require_evaluation_transmission: bool = False
 
     def __post_init__(self) -> None:
         _wrap_validation(require_id, self.run_id, "run_id")
@@ -371,6 +375,23 @@ class GenerationRequest:
                 ProviderErrorCode.INVALID_REQUEST,
                 "a run cannot be its own parent",
             )
+        if self.evaluation_transmission is not None and not isinstance(
+            self.evaluation_transmission, EvaluationTransmission
+        ):
+            raise ProviderError(
+                ProviderErrorCode.INVALID_REQUEST,
+                "evaluation_transmission must be EvaluationTransmission or None",
+            )
+        _wrap_validation(
+            require_bool,
+            self.require_evaluation_transmission,
+            "require_evaluation_transmission",
+        )
+        if self.require_evaluation_transmission and self.evaluation_transmission is None:
+            raise ProviderError(
+                ProviderErrorCode.UNAUTHORIZED_TRANSMISSION,
+                "evaluation request requires an explicit transmission contract",
+            )
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -392,9 +413,40 @@ class _CallState:
     response_used: bool = False
 
 
+def _authorize_evaluation_transmission(
+    request: GenerationRequest,
+    descriptor: ProviderDescriptor,
+    provider: object,
+) -> None:
+    if request.evaluation_transmission is None:
+        if request.require_evaluation_transmission:
+            raise ProviderError(
+                ProviderErrorCode.UNAUTHORIZED_TRANSMISSION,
+                "evaluation request requires an explicit transmission contract",
+            )
+        return
+    if getattr(provider, "is_local", False) is True:
+        return
+    # Un proveedor remoto o desconocido falla cerrado: todos los insumos
+    # necesitan consentimiento de evaluación y procesamiento remoto explícitos.
+    policy = request.policy
+    if PermissionPurpose.EVALUATION not in policy.authorized_purposes:
+        raise ProviderError(
+            ProviderErrorCode.UNAUTHORIZED_TRANSMISSION,
+            "evaluation purpose is not authorized for remote transmission",
+        )
+    for item in request.evaluation_transmission.inputs:
+        if not item.evaluation_consent or not item.allow_remote_processing:
+            raise ProviderError(
+                ProviderErrorCode.UNAUTHORIZED_TRANSMISSION,
+                "all evaluation inputs require evaluation consent and remote-processing permission",
+            )
+
+
 def _authorize_transmission(
     request: GenerationRequest,
     descriptor: ProviderDescriptor,
+    provider: object | None = None,
 ) -> None:
     policy = request.policy
     template = request.template
@@ -403,6 +455,8 @@ def _authorize_transmission(
             ProviderErrorCode.UNAUTHORIZED_TRANSMISSION,
             "provider is not authorized for this project",
         )
+    if provider is not None:
+        _authorize_evaluation_transmission(request, descriptor, provider)
     if template.requires_sources and not request.sources:
         raise ProviderError(
             ProviderErrorCode.UNAUTHORIZED_TRANSMISSION,
@@ -656,7 +710,7 @@ class ProviderExecutor:
         payload: object | None = None
         failure: ProviderError | None = None
         try:
-            _authorize_transmission(request, descriptor)
+            _authorize_transmission(request, descriptor, provider)
             cached = self._cache.get(cache_key)
             if cached is not None:
                 decoded = self._decode_cached(

@@ -77,7 +77,7 @@ def record_deviation(store, *, project_id, protocol_id, actor_id, deviation_id, 
     return data
 
 
-def open_test_once(store, *, project_id, dataset_id, dataset_digest, protocol_id, actor_id, expected_revision=None, expected_digest=None):
+def open_test_once(store, *, project_id, dataset_id, dataset_digest, protocol_id, actor_id, expected_revision=None, expected_digest=None, inference_binding=None):
     """Record exposure before returning test content; a failed read stays consumed."""
     with store._transaction() as connection:
         row=store._require_project_row(connection,project_id)
@@ -127,9 +127,23 @@ def open_test_once(store, *, project_id, dataset_id, dataset_digest, protocol_id
         opening={'record_type':'evaluation_test_opening','schema_version':'1.0','project_id':project_id,
                  'protocol_id':protocol_id,'protocol_digest':canonical_sha256(protocol),'dataset_id':dataset_id,
                  'dataset_digest':dataset_digest,'actor_id':actor_id,'use':'confirmatory'}
+        if inference_binding is not None:
+            from ..inference.models import InferenceTestBinding
+            binding = inference_binding
+            if (not isinstance(binding, InferenceTestBinding) or binding.project_id != project_id
+                    or binding.protocol_id != protocol_id or binding.protocol_digest != canonical_sha256(protocol)
+                    or binding.dataset_id != dataset_id or binding.dataset_digest != dataset_digest
+                    or binding.release_id != dataset['release_id'] or binding.release_digest != dataset['release_digest']
+                    or binding.actor_id != actor_id or binding.split != 'test'):
+                raise PersistenceError('REFERENCE_MISMATCH', 'test binding differs from frozen opening')
+            prepared = store._prepare_inference_record('inference_test_bindings', project_id, binding)
+        else:
+            prepared = None
         raw=canonical_json_bytes(opening)
         connection.execute('INSERT INTO evaluation_test_openings(project_id,protocol_id,canonical_json,digest_sha256) VALUES(?,?,?,?)',
                            (project_id,protocol_id,raw,sha256_bytes(raw)))
+        if prepared is not None:
+            store._insert_inference_record(connection, prepared)
         store._gov_bump(connection,row)
     with store._read_transaction() as connection:
         return _read_validated(store,connection,dataset,'test')

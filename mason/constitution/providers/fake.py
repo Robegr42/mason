@@ -124,6 +124,8 @@ def _minimal_value(schema: object) -> object:
 class FakeProvider:
     """Proveedor determinista en memoria; nunca abre conexiones de red."""
 
+    is_local = True
+
     def __init__(
         self,
         *,

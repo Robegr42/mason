@@ -612,7 +612,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             meta = dict(raw.execute("SELECT key, value FROM store_meta").fetchall())
         finally:
             raw.close()
-        self.assertEqual(meta["physical_schema_version"], "13")
+        self.assertEqual(meta["physical_schema_version"], "15")
         self.assertEqual(
             meta["migration:1:name"],
             "initial_constitution_repository_and_runs",
@@ -660,11 +660,15 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             raw.execute("DROP TABLE conflict_witnesses")
             raw.execute("DROP TABLE conflict_runs")
             raw.execute("DROP TABLE normalization_runs")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute(
                 "DELETE FROM store_meta WHERE key IN (?, ?, ?, ?)",
                 ("migration:2:name", "migration:2:applied_at",
                  "migration:3:name", "migration:3:applied_at"),
             )
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute(
                 "UPDATE store_meta SET value = '1' WHERE key = 'physical_schema_version'"
             )
@@ -707,7 +711,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         self.assertIn("evidence_assessments", tables)
         self.assertIn("gap_suggestions", tables)
         self.assertIn("normalization_runs", tables)
-        self.assertEqual(meta["physical_schema_version"], "13")
+        self.assertEqual(meta["physical_schema_version"], "15")
         self.assertEqual(
             meta["migration:2:name"], "evidence_assessments_and_gap_suggestions"
         )
@@ -746,10 +750,14 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             raw.execute("DROP TABLE conflict_witnesses")
             raw.execute("DROP TABLE conflict_runs")
             raw.execute("DROP TABLE normalization_runs")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute(
                 "DELETE FROM store_meta WHERE key IN (?, ?)",
                 ("migration:3:name", "migration:3:applied_at"),
             )
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute(
                 "UPDATE store_meta SET value = '2' WHERE key = 'physical_schema_version'"
             )
@@ -791,6 +799,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             raw.execute("DROP TABLE governance_artifacts")
             raw.execute("DROP TABLE conflict_witnesses")
             raw.execute("DROP TABLE conflict_runs")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '3' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -827,6 +839,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             raw.execute("DROP TABLE governance_policies")
             raw.execute("DROP TABLE governance_artifacts")
             raw.execute("DROP TABLE conflict_witnesses")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '4' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -857,6 +873,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("draft_compositions", "intrinsic_validation_reports", "governance_events", "governance_tasks", "governance_policies", "governance_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '5' WHERE key = 'physical_schema_version'")
             raw.commit()
@@ -889,6 +909,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE draft_compositions")
             raw.execute("DROP TABLE intrinsic_validation_reports")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '6' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -919,6 +943,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("release_events", "ratification_records", "active_releases", "ratification_policy_bindings", "constitution_releases"):
                 raw.execute(f"DROP TABLE {table}")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '7' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -946,6 +974,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
                 raw.execute(f"DROP TABLE {table}")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '8' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -971,6 +1003,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '9' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -994,6 +1030,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
                 raw.execute(f"DROP TABLE {table}")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '10' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -1015,6 +1055,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
+                raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '11' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -1033,6 +1077,10 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         raw = sqlite3.connect(self.db_path)
         try:
             for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '12' WHERE key = 'physical_schema_version'")
             raw.commit()

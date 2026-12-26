@@ -83,6 +83,7 @@ class ICAIExperimentTests(ICAIGenerationTests):
         self.assertGreater(result['selection_metrics']['overall']['binary'], 0)
         self.store.close()
         self.store = SQLiteStore(Path(self.temp.name) / 'icai.sqlite')
+        self.addCleanup(self.store.close)
         self.assertEqual(get_experiment(self.store, PROJECT_ID, 'exp-1'), frozen)
         self.assertEqual(get_result(self.store, PROJECT_ID, 'exp-1'), result)
         state = self.store.get_state(PROJECT_ID)

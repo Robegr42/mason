@@ -33,8 +33,11 @@ from .validation import (
     validate_payload,
     validate_structured_response,
 )
+from .transmission import EvaluationTransmission, TransmissionInput
+from .local_transformers import LocalTransformersProvider
 
 __all__ = [
+    "EvaluationTransmission",
     "ExecutionClock",
     "ExecutionLimits",
     "ExecutionPolicy",
@@ -44,6 +47,7 @@ __all__ = [
     "FakeProvider",
     "FakeReply",
     "GenerationRequest",
+    "LocalTransformersProvider",
     "MemoryResultCache",
     "MessageRole",
     "Provider",
@@ -57,6 +61,7 @@ __all__ = [
     "ResultCache",
     "SQLiteResultCache",
     "TRANSIENT_PROVIDER_ERRORS",
+    "TransmissionInput",
     "build_cache_key",
     "validate_extraction_response",
     "validate_payload",

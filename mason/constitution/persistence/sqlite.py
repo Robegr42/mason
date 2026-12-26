@@ -42,6 +42,8 @@ from ..normalization.models import NormalizationRun
 from ..conflicts.models import ConflictRun, WitnessRecord
 from ..synthesis.models import DraftComposition, IntrinsicValidationReport
 from ..governance.store import GovernanceStoreMixin
+from .judgments import JudgmentStoreMixin
+from .inference import InferenceStoreMixin
 from ..core.validation import (
     ConstitutionSnapshot,
     validate_candidate_transition,
@@ -278,7 +280,7 @@ class _PlannedWrite:
     sequence: int
 
 
-class SQLiteStore(GovernanceStoreMixin):
+class SQLiteStore(GovernanceStoreMixin, JudgmentStoreMixin, InferenceStoreMixin):
     """Repositorio y RunStore locales respaldados por un archivo SQLite."""
 
     def __init__(
@@ -669,6 +671,44 @@ class SQLiteStore(GovernanceStoreMixin):
             evaluation["evaluation_fingerprints"] = [dict(row) for row in fingerprint_rows]
         if evaluation:
             sections["evaluation"] = evaluation
+        judgments = {}
+        for table, key in (
+            ("judgment_runs", "run_id"),
+            ("principle_judgments", "judgment_id"),
+            ("ab_comparisons", "comparison_id"),
+            ("human_calibration_labels", "label_id"),
+            ("judgment_reports", "report_id"),
+        ):
+            rows = connection.execute(
+                f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}",
+                (project_id,),
+            ).fetchall()
+            if rows:
+                judgments[table] = [dict(row) for row in rows]
+        if judgments:
+            sections["judgments"] = judgments
+        inference = {}
+        for table, key in (
+            ("inference_configs", "config_id"),
+            ("prompt_compilations", "compilation_id"),
+            ("inference_target_calls", "call_id"),
+            ("reflect_steps", "step_id"),
+            ("eval_runs", "run_id"),
+        ):
+            rows = connection.execute(
+                f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}",
+                (project_id,),
+            ).fetchall()
+            if rows:
+                inference[table] = [dict(row) for row in rows]
+        binding_rows = connection.execute(
+            "SELECT protocol_id, eval_run_id, config_digest, case_set_digest, digest_sha256 FROM inference_test_bindings WHERE project_id=? ORDER BY protocol_id",
+            (project_id,),
+        ).fetchall()
+        if binding_rows:
+            inference["inference_test_bindings"] = [dict(row) for row in binding_rows]
+        if inference:
+            sections["inference"] = inference
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],
