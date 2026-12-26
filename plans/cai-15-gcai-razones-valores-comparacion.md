@@ -1,6 +1,6 @@
 # CAI-15 — GCAI desde razones y valores; comparación con ICAI
 
-**Estado:** planificado; implementación no iniciada.
+**Estado:** implementado offline; contratos y límites en `docs/constitution/gcai.md`.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §6.3 (`T-GCAI-01`), §8.3, §9.3–9.4, §11.4 y §17 (CAI-15).
 

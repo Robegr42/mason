@@ -612,7 +612,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             meta = dict(raw.execute("SELECT key, value FROM store_meta").fetchall())
         finally:
             raw.close()
-        self.assertEqual(meta["physical_schema_version"], "10")
+        self.assertEqual(meta["physical_schema_version"], "13")
         self.assertEqual(
             meta["migration:1:name"],
             "initial_constitution_repository_and_runs",
@@ -637,6 +637,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -677,6 +683,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -695,7 +707,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         self.assertIn("evidence_assessments", tables)
         self.assertIn("gap_suggestions", tables)
         self.assertIn("normalization_runs", tables)
-        self.assertEqual(meta["physical_schema_version"], "10")
+        self.assertEqual(meta["physical_schema_version"], "13")
         self.assertEqual(
             meta["migration:2:name"], "evidence_assessments_and_gap_suggestions"
         )
@@ -713,6 +725,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -753,6 +771,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -784,6 +808,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -814,6 +844,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -839,6 +875,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -865,6 +907,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -888,6 +936,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("preference_consent_events", "preference_annotations", "preference_pairs", "preference_datasets"):
@@ -909,6 +963,12 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
             for table in ("icai_results", "icai_test_openings", "icai_experiments", "icai_generations"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("UPDATE store_meta SET value = '9' WHERE key = 'physical_schema_version'")
@@ -919,6 +979,69 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             migrated = self.open_store(clock=SequenceClock())
             self.assertEqual(migrated.get_state(PROJECT_ID), expected)
             self.assertEqual(migrated._ensure_open().execute("SELECT count(*) FROM icai_experiments").fetchone()[0], 0)
+            migrated.close()
+
+    def test_physical_v10_migrates_to_v11_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        expected = store.get_state(PROJECT_ID)
+        store.close()
+        raw = sqlite3.connect(self.db_path)
+        try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("gcai_candidate_links", "gcai_test_openings", "gcai_artifacts", "gcai_permissions"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("UPDATE store_meta SET value = '10' WHERE key = 'physical_schema_version'")
+            raw.commit()
+        finally:
+            raw.close()
+        for _ in range(2):
+            migrated = self.open_store(clock=SequenceClock())
+            self.assertEqual(migrated.get_state(PROJECT_ID), expected)
+            self.assertEqual(migrated._ensure_open().execute("SELECT count(*) FROM gcai_permissions").fetchone()[0], 0)
+            migrated.close()
+
+    def test_physical_v11_migrates_to_v12_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        expected = store.get_state(PROJECT_ID)
+        store.close()
+        raw = sqlite3.connect(self.db_path)
+        try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("UPDATE store_meta SET value = '11' WHERE key = 'physical_schema_version'")
+            raw.commit()
+        finally:
+            raw.close()
+        for _ in range(2):
+            migrated = self.open_store(clock=SequenceClock())
+            self.assertEqual(migrated.get_state(PROJECT_ID), expected)
+            self.assertEqual(migrated._ensure_open().execute("SELECT count(*) FROM active_rounds").fetchone()[0], 0)
+            migrated.close()
+
+    def test_physical_v12_migrates_to_v13_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        expected = store.get_state(PROJECT_ID)
+        store.close()
+        raw = sqlite3.connect(self.db_path)
+        try:
+            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+                raw.execute(f"DROP TABLE {table}")
+            raw.execute("UPDATE store_meta SET value = '12' WHERE key = 'physical_schema_version'")
+            raw.commit()
+        finally:
+            raw.close()
+        for _ in range(2):
+            migrated = self.open_store(clock=SequenceClock())
+            self.assertEqual(migrated.get_state(PROJECT_ID), expected)
+            self.assertEqual(migrated._ensure_open().execute("SELECT count(*) FROM evaluation_artifacts").fetchone()[0], 0)
             migrated.close()
 
     def test_future_schema_version_is_rejected_explicitly(self) -> None:

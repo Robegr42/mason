@@ -1,6 +1,6 @@
 # CAI-16 — Aprendizaje activo y deliberación local opcional
 
-**Estado:** planificado; implementación no iniciada.
+**Estado:** implementado offline; contrato y límites en `docs/constitution/active-learning.md`.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §8.2–8.4, §9.4, §11.4 y §17 (CAI-16).
 

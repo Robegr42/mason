@@ -72,6 +72,19 @@ class GovernanceStoreMixin:
 
     def _gov_target(self, connection, project_id, target_type, target_id):
         from ..persistence.sqlite import _SPECS_BY_APPEND_ATTR
+        if target_type in ('eval_case','eval_rubric'):
+            from ..evaluation.repository import _load, validate_current
+            kind='test_case_revision' if target_type=='eval_case' else 'case_rubric'
+            value=_load(connection,project_id,target_id,kind)
+            validate_current(self,connection,value)
+            return value,value.digest_sha256,None
+        if target_type == 'active_inquiry':
+            from ..active_learning.models import ActiveInquiry
+            from ..active_learning.pool import _load, validate_inquiry
+            data = _load(connection, 'active_inquiries', 'inquiry_id', project_id, target_id)
+            inquiry = ActiveInquiry.from_dict(data)
+            validate_inquiry(self, connection, inquiry)
+            return inquiry, inquiry.digest_sha256, None
         if target_type == 'task':
             target,row=self._gov_task(connection,project_id,target_id)
             return target, canonical_sha256({'task':target.to_dict(),'state':row['state'],'assigned_actor':row['assigned_actor']}), None
@@ -121,6 +134,25 @@ class GovernanceStoreMixin:
             expected_evidence=self._gov_target_evidence(connection,task.project_id,task.target_type,task.target_id)
             if set(task.evidence_refs) != set(expected_evidence) or set(task.source_ids) != {x[0] for x in expected_evidence}: _error('task omits or alters target evidence','REFERENCE_MISMATCH')
             if digest != task.target_digest: _error('target changed','STALE_REVISION')
+            if task.target_type == 'active_inquiry':
+                from ..active_learning.pool import _load
+                rounds=connection.execute('SELECT round_id FROM active_rounds WHERE project_id=?',(task.project_id,)).fetchall()
+                event_rows=connection.execute('SELECT canonical_json,digest_sha256 FROM active_events WHERE project_id=?',(task.project_id,)).fetchall()
+                cancelled=set()
+                for event_row in event_rows:
+                    raw=bytes(event_row['canonical_json'])
+                    if sha256_bytes(raw)!=event_row['digest_sha256']: _error('active event digest mismatch','CORRUPT_RECORD')
+                    event=parse_json_object(raw)
+                    if event.get('record_type')=='active_round_cancelled': cancelled.add(event['round_id'])
+                eligible=False
+                for r in rounds:
+                    round_id=r['round_id']
+                    if round_id in cancelled: continue
+                    expected_id='active-task-'+canonical_sha256({'round':round_id,'inquiry':task.target_id})
+                    if task.task_id==expected_id and any(item['inquiry_id']==task.target_id and item['inquiry_digest']==digest for item in
+                            _load(connection,'active_rounds','round_id',task.project_id,round_id)['selected']):
+                        eligible=True; break
+                if not eligible: _error('active inquiry is not selected in an active round','REFERENCE_MISMATCH')
             try:
                 connection.execute('INSERT INTO governance_tasks(project_id,task_id,target_type,target_id,target_digest,policy_digest,canonical_json,state) VALUES(?,?,?,?,?,?,?,?)',
                     (task.project_id,task.task_id,task.target_type,task.target_id,task.target_digest,task.policy_digest,canonical_json_bytes(task.to_dict()),'queued'))
@@ -168,10 +200,15 @@ class GovernanceStoreMixin:
             _, digest, _ = self._gov_target(connection,project_id,task.target_type,task.target_id)
             if digest != task.target_digest: _error('task target changed','STALE_REVISION')
             roles=set(policy.roles_for(actor_id))
-            review_actions={'approve','reject','confirm_conflict','open_conflict','dismiss_conflict','resolve_conflict','activate_relation','validate_draft','assign_authority'}
+            review_actions={'approve','reject','confirm_conflict','open_conflict','dismiss_conflict','resolve_conflict','activate_relation','validate_draft','assign_authority','answer_inquiry'}
             if not any(t == task.target_type and a in review_actions and roles.intersection(allowed) for a,t,allowed in policy.permissions): _error('actor cannot review this target')
             if policy.separate_author and (actor_id == task.created_by or actor_id in self._gov_target_authors(connection,task)):
                 _error('known author or task creator cannot review own work')
+            if policy.separate_author and task.target_type == 'active_inquiry':
+                inquiry,_,_=self._gov_target(connection,project_id,'active_inquiry',task.target_id)
+                token=canonical_sha256({'project_id':project_id,'actor':actor_id})
+                if token in inquiry.participant_tokens:
+                    _error('a participant cannot review their own inquiry')
             state, assigned = item['state'], item['assigned_actor']
             if action == 'claim' and state == 'queued': new_state,assigned = 'claimed',actor_id
             elif action == 'defer' and state == 'claimed' and assigned == actor_id: new_state = 'deferred'
@@ -659,6 +696,9 @@ class GovernanceStoreMixin:
     def _gov_target_authors(self, connection, task):
         from .artifacts import EditorialTransformation, StatementInput, CaseDecision
         authors=set()
+        if task.target_type in ('eval_case','eval_rubric'):
+            target,_,_=self._gov_target(connection,task.project_id,task.target_type,task.target_id)
+            authors.add(target.author_id)
         if task.target_type == 'case':
             case=self._gov_artifact(connection,task.project_id,task.target_id,CaseDecision)
             authors.add(case.actor_id)
@@ -732,6 +772,10 @@ class GovernanceStoreMixin:
         candidates=[]
         span_ids=set()
         if target_type == 'task': return target.evidence_refs
+        if target_type == 'active_inquiry':
+            if target.target_type in ('candidate','conflict'):
+                return self._gov_target_evidence(connection,project_id,target.target_type,target.target_id)
+            return ()
         if target_type == 'candidate': candidates=[target]
         elif target_type == 'principle_revision': revisions=[target]
         elif target_type == 'relation':
@@ -796,6 +840,12 @@ class GovernanceStoreMixin:
     def _gov_check_task_consent(self, connection, task, actor_id):
         from .artifacts import StatementInput
         target,_,_=self._gov_target(connection,task.project_id,task.target_type,task.target_id)
+        if task.target_type == 'active_inquiry':
+            from ..active_learning.pool import validate_inquiry
+            validate_inquiry(self, connection, target, actor_id=actor_id)
+            if target.target_type in ('candidate','conflict'):
+                self._gov_check_task_consent(connection, replace(task, target_type=target.target_type, target_id=target.target_id), actor_id)
+            return
         if task.target_type == 'principle_revision': revision_ids=(task.target_id,)
         elif task.target_type == 'relation': revision_ids=(target.from_revision_id,target.to_revision_id)
         elif task.target_type == 'conflict': revision_ids=target.revision_ids

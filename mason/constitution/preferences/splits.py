@@ -50,6 +50,18 @@ def create_dataset(store, project_id, dataset_id, *, seed, actor_id, purpose='in
         for item in all_annotations:
             if item.annotation_id in prior:
                 locked.setdefault(find(item.pair_id),set()).update(prior[item.annotation_id])
+        # Evaluation cases already frozen in another subsystem bind matching
+        # preference families and lexically near-identical scenarios as well.
+        from ..evaluation.repository import _load as load_evaluation
+        from ..evaluation.splits import _fingerprints_related, _preference_fingerprint, _load_fingerprint
+        eval_rows=connection.execute("SELECT artifact_id FROM evaluation_artifacts WHERE project_id=? AND artifact_type='eval_dataset'", (project_id,)).fetchall()
+        for eval_row in eval_rows:
+            evaluation=load_evaluation(connection,project_id,eval_row['artifact_id'],'eval_dataset')
+            for entry in evaluation['entries']:
+                fingerprint=_load_fingerprint(connection,project_id,evaluation['dataset_id'],entry)
+                for pair in pairs.values():
+                    if _fingerprints_related(fingerprint,_preference_fingerprint(project_id,pair)):
+                        locked.setdefault(find(pair.pair_id),set()).add(entry['split'])
         if any(len(splits) > 1 for splits in locked.values()):
             _error('SPLIT_CONFLICT','previous frozen splits conflict with current grouping')
         ordered=sorted(groups, key=lambda g: canonical_sha256({'seed':seed,'group':sorted(p for p in pairs if find(p)==g)}))
@@ -93,38 +105,49 @@ def read_split(store, project_id, dataset_id, *, manifest_digest, split, use, ac
     if type(confirmatory) is not bool or (use == 'confirmatory' and not confirmatory):
         _error('SPLIT_ACCESS_DENIED','explicit confirmatory access is required')
     with store._read_transaction() as connection:
-        manifest=_load(connection,project_id,PreferenceDatasetManifest,dataset_id)
-        if manifest.digest_sha256 != manifest_digest: _error('STALE_REVISION','manifest digest mismatch')
-        if manifest.purpose != 'induction' and use != 'confirmatory':
-            _error('SPLIT_ACCESS_DENIED','evaluation-only datasets cannot drive induction')
-        all_annotations=_rows(connection,project_id,PreferenceAnnotation)
-        if _input_digest(connection,all_annotations) != manifest.input_sha256:
-            _error('STALE_REVISION','annotation or consent inputs changed')
-        superseded={a.supersedes for a in all_annotations if a.supersedes}
-        pairs={p.pair_id:p for p in _rows(connection,project_id,PreferencePair)}
-        manifests=_rows(connection,project_id,PreferenceDatasetManifest)
-        roots=group_roots(pairs,all_annotations,
-            group_by_actor=any(item.group_by_actor for item in manifests),
-            group_by_document=any(item.group_by_document for item in manifests))
-        observed={}
-        for recorded in manifests:
-            for item_id,_,_,item_split,_ in recorded.entries:
-                item=_load(connection,project_id,PreferenceAnnotation,item_id)
-                observed.setdefault(roots[item.pair_id],set()).add(item_split)
-        if any(len(values) > 1 for values in observed.values()):
-            _error('STALE_REVISION','current groups bridge previously frozen splits')
-        result=[]
-        # Any changed consent, correction or value invalidates the frozen manifest as a whole.
-        for annotation_id,digest,consent_digest,entry_split,stored_group in manifest.entries:
-            annotation=_load(connection,project_id,PreferenceAnnotation,annotation_id)
-            if (group_digest(roots,roots[annotation.pair_id]) != stored_group or
-                    annotation.digest_sha256 != digest or annotation_id in superseded or
-                    _effective_consent(connection,annotation)[3] != consent_digest or
-                    not _may_read(store,connection,annotation,actor_id,manifest.purpose)):
-                _error('STALE_REVISION','dataset consent or annotation is no longer current')
-            if entry_split == split and (origin is None or annotation.origin == origin):
-                purpose='evaluation' if split == 'test' else 'induction'
-                if not _may_read(store,connection,annotation,actor_id,purpose):
-                    _error('GOVERNANCE_DENIED','purpose or visibility is not authorized')
-                result.append((_load(connection,project_id,PreferencePair,annotation.pair_id),annotation))
-        return tuple(result)
+        return _read_split_connection(store, connection, project_id, dataset_id, manifest_digest=manifest_digest,
+                                      split=split, use=use, actor_id=actor_id, confirmatory=confirmatory, origin=origin)
+
+
+def _read_split_connection(store, connection, project_id, dataset_id, *, manifest_digest, split, use, actor_id, confirmatory=False, origin=None):
+    """Read a previously checked split in the caller's existing transaction."""
+    permitted = {'generation': 'train', 'selection': 'dev', 'confirmatory': 'test'}
+    if use not in permitted or split != permitted[use]: _error('SPLIT_ACCESS_DENIED', 'use is incompatible with split')
+    if origin is not None and origin not in ORIGINS: raise ValueError('invalid origin filter')
+    if type(confirmatory) is not bool or (use == 'confirmatory' and not confirmatory):
+        _error('SPLIT_ACCESS_DENIED', 'explicit confirmatory access is required')
+    manifest=_load(connection,project_id,PreferenceDatasetManifest,dataset_id)
+    if manifest.digest_sha256 != manifest_digest: _error('STALE_REVISION','manifest digest mismatch')
+    if manifest.purpose != 'induction' and use != 'confirmatory':
+        _error('SPLIT_ACCESS_DENIED','evaluation-only datasets cannot drive induction')
+    all_annotations=_rows(connection,project_id,PreferenceAnnotation)
+    if _input_digest(connection,all_annotations) != manifest.input_sha256:
+        _error('STALE_REVISION','annotation or consent inputs changed')
+    superseded={a.supersedes for a in all_annotations if a.supersedes}
+    pairs={p.pair_id:p for p in _rows(connection,project_id,PreferencePair)}
+    manifests=_rows(connection,project_id,PreferenceDatasetManifest)
+    roots=group_roots(pairs,all_annotations,
+        group_by_actor=any(item.group_by_actor for item in manifests),
+        group_by_document=any(item.group_by_document for item in manifests))
+    observed={}
+    for recorded in manifests:
+        for item_id,_,_,item_split,_ in recorded.entries:
+            item=_load(connection,project_id,PreferenceAnnotation,item_id)
+            observed.setdefault(roots[item.pair_id],set()).add(item_split)
+    if any(len(values) > 1 for values in observed.values()):
+        _error('STALE_REVISION','current groups bridge previously frozen splits')
+    result=[]
+    # Any changed consent, correction or value invalidates the frozen manifest as a whole.
+    for annotation_id,digest,consent_digest,entry_split,stored_group in manifest.entries:
+        annotation=_load(connection,project_id,PreferenceAnnotation,annotation_id)
+        if (group_digest(roots,roots[annotation.pair_id]) != stored_group or
+                annotation.digest_sha256 != digest or annotation_id in superseded or
+                _effective_consent(connection,annotation)[3] != consent_digest or
+                not _may_read(store,connection,annotation,actor_id,manifest.purpose)):
+            _error('STALE_REVISION','dataset consent or annotation is no longer current')
+        if entry_split == split and (origin is None or annotation.origin == origin):
+            purpose='evaluation' if split == 'test' else 'induction'
+            if not _may_read(store,connection,annotation,actor_id,purpose):
+                _error('GOVERNANCE_DENIED','purpose or visibility is not authorized')
+            result.append((_load(connection,project_id,PreferencePair,annotation.pair_id),annotation))
+    return tuple(result)

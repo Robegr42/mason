@@ -33,3 +33,7 @@ La migración física `0006` añade políticas, tareas, eventos y artefactos; ma
 ## Verificación
 
 La suite de CAI-10 pasó 177 pruebas descubiertas con Python 3.13 y `ResourceWarning` como error: 176 ejecutadas y una omitida porque el entorno local carece de `typer` y `rich`. Una auditoría posterior añadió regresiones para linaje y consentimiento en revisiones hijas, separación de autores en casos y borradores, caducidad de tareas y preparación explícita de candidatos. La suite acumulada posterior descubrió 184 pruebas: 183 OK y una omitida. La CLI se comprobó por separado con Typer/Rich; en este entorno no se ejecutó su prueba de integración.
+
+Las rondas de CAI-16 crean tareas `active_inquiry` en esta cola. La política debe conceder explícitamente `answer_inquiry`; una respuesta, negativa o cancelación no aprueba contenido normativo. Ver [aprendizaje activo](active-learning.md).
+
+CAI-17 incorpora objetivos `eval_case` y `eval_rubric` a la cola y permisos explícitos de creación, lectura, protocolo y exportación. Las aprobaciones son humanas, por digest, y una edición deja histórica la revisión anterior. Ver [casos de evaluación](evaluation-cases.md).

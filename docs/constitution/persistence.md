@@ -130,7 +130,7 @@ with SQLiteStore("constitution.sqlite3") as store:
 
 ## Migraciones, integridad y recuperación
 
-- La versión física actual es `10` (migraciones `0001` a `0010`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
+- La versión física actual es `13` (migraciones `0001` a `0013`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
 - Abrir un almacén aplica solo migraciones pendientes dentro de una transacción. Reabrir uno ya migrado es idempotente y no reescribe datos.
 - Una versión física mayor que la soportada produce `UNSUPPORTED_STORE_SCHEMA`. Tablas sin versión registrada, versión no entera o negativa, o fallo al aplicar migraciones producen `CORRUPT_STORE`.
 - Cada lectura verifica payload, digest, decodificación estricta, `record_type`, identidad de fila y recanonicalización; una alteración produce `CORRUPT_RECORD`.
@@ -141,9 +141,9 @@ with SQLiteStore("constitution.sqlite3") as store:
 ## Límites
 
 - Persistir `SourceRecord`, `DocumentRevision` o `EvidenceSpan` no verifica permisos de uso ni que el extracto coincida con la revisión documental real. La verificación documental pertenece a CAI-03.
-- Persistir un `ConstitutionDraft` no lo ratifica ni crea una release. No existe operación `ratify`.
-- `ReviewDecision` se conserva con eventos y CAS, pero el repositorio no autoriza roles ni actores; esa política pertenece a CAI-10.
-- No hay integración todavía con CLI, Task API, YAML, tracker experimental ni BeaverDB. El puente de métricas deberá consumir estos puertos más adelante.
+- Persistir un `ConstitutionDraft` no lo ratifica ni crea una release. La ratificación exige la operación gobernada `ratify` de CAI-12.
+- `ReviewDecision` se conserva con eventos y CAS. En proyectos con política ejecutable, CAI-10 comprueba roles seleccionados localmente; no autentica a la persona ni protege el archivo SQLite frente a acceso directo.
+- Hay CLI constitucional local; no hay Task API, YAML común de tareas, tracker experimental ni BeaverDB. El puente de métricas deberá consumir estos puertos más adelante.
 - Las evaluaciones y sugerencias de vacío no se incluyen en `ConstitutionSnapshot` ni aprueban candidatos; su semántica y límites están en `docs/constitution/verification.md`.
 - Los runs de normalización conservan vistas, pares, clusters y reporte como un solo artefacto inmutable; no fusionan candidatos ni crean relaciones normativas. Ver `docs/constitution/normalization.md`.
 
@@ -168,3 +168,9 @@ La migración `0008` añade releases y ratificaciones inmutables, eventos, vínc
 La migración `0009` añade pares, anotaciones, cambios de consentimiento y manifiestos append-only con CAS. El digest de proyecto incorpora las filas nuevas; los almacenes sin preferencias conservan su digest previo. El acceso por finalidad y split está en `preferences.md`; SQLite sigue siendo almacenamiento local sin cifrado.
 
 La migración física `0010` añade generaciones y experimentos ICAI congelados, aperturas únicas de test y resultados append-only. Estas filas participan en el digest de estado y usan CAS. Un fallo después de registrar la apertura consume test para ese experimento; las transiciones de RunStore son separadas de la escritura del artefacto. Ver [ICAI](icai.md).
+
+La migración física `0011` registra permisos de finalidad de declaraciones, artefactos GCAI, aperturas confirmatorias y vínculos de candidatos. Sus digests participan en el estado CAS; los vínculos y candidatos se escriben en la misma transacción. Un protocolo consumido no reabre test tras un fallo. Ver [GCAI](gcai.md).
+
+La migración física `0012` añade preguntas, pools, rondas y eventos de aprendizaje activo al digest del estado. El cierre de una tarea con una nueva anotación de preferencias se realiza en una sola transacción; un pool histórico requiere regeneración. Ver [aprendizaje activo](active-learning.md).
+
+La migración física `0013` añade artefactos y revisiones de evaluación, además de aperturas confirmatorias append-only; forman parte del digest CAS. El test se marca como expuesto antes de leerlo y una apertura fallida no se reutiliza. Ver [casos de evaluación](evaluation-cases.md).

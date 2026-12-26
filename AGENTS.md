@@ -58,3 +58,9 @@ Mantener el README y las especificaciones alineados con las decisiones aprobadas
 - CAI-13 añade captura local de preferencias, consentimiento y splits congelados en `mason/constitution/preferences/` y migración `0009`. Ver `docs/constitution/preferences.md`; no hay exportador DPO ni autenticación multiusuario.
 
 - CAI-14 añade bloques ICAI offline en `mason/constitution/icai/`, con plantilla `T-ICAI-01`, selección por dev y apertura única de test por experimento en la migración `0010`. Solo usa `FakeProvider`; ver `docs/constitution/icai.md` para límites de aislamiento y revisión.
+
+- CAI-15 incorpora GCAI offline en `mason/constitution/gcai/`, permisos por finalidad, comparación ICAI/GCAI congelada y migración `0011`. Ver `docs/constitution/gcai.md`; razones y valores son insumos privados, y las propuestas requieren revisión humana.
+
+- CAI-16 añade rondas de aprendizaje activo y deliberación local opt-in en `mason/constitution/active_learning/`, integra `active_inquiry` en la cola CAI-10 y usa la migración física `0012`. Ver `docs/constitution/active-learning.md`; no hay autoridad automática ni acceso de selección a test.
+
+- CAI-17 incorpora casos y rúbricas revisables, datasets por familia y protocolos de evaluación en `mason/constitution/evaluation/`, con migración física `0013`. Ver `docs/constitution/evaluation-cases.md`; no hay juez ni evaluación conductual ejecutada.

@@ -643,6 +643,32 @@ class SQLiteStore(GovernanceStoreMixin):
                 icai[table] = [dict(row) for row in rows]
         if icai:
             sections["icai"] = icai
+        gcai = {}
+        for table, key in (("gcai_permissions", "event_id"), ("gcai_artifacts", "artifact_id"),
+                           ("gcai_test_openings", "protocol_id"), ("gcai_candidate_links", "candidate_id")):
+            rows = connection.execute(f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}", (project_id,)).fetchall()
+            if rows:
+                gcai[table] = [dict(row) for row in rows]
+        if gcai:
+            sections["gcai"] = gcai
+        active = {}
+        for table, key in (("active_inquiries", "inquiry_id"), ("active_pools", "pool_id"), ("active_rounds", "round_id"), ("active_events", "event_id")):
+            rows = connection.execute(f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}", (project_id,)).fetchall()
+            if rows:
+                active[table] = [dict(row) for row in rows]
+        if active:
+            sections["active_learning"] = active
+        evaluation = {}
+        for table, key in (("evaluation_artifacts", "artifact_id"), ("evaluation_reviews", "review_id"),
+                           ("evaluation_test_openings", "protocol_id")):
+            rows = connection.execute(f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}", (project_id,)).fetchall()
+            if rows:
+                evaluation[table] = [dict(row) for row in rows]
+        fingerprint_rows = connection.execute("SELECT dataset_id,revision_id,digest_sha256 FROM evaluation_fingerprints WHERE project_id=? ORDER BY dataset_id,revision_id", (project_id,)).fetchall()
+        if fingerprint_rows:
+            evaluation["evaluation_fingerprints"] = [dict(row) for row in fingerprint_rows]
+        if evaluation:
+            sections["evaluation"] = evaluation
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],
@@ -820,7 +846,10 @@ class SQLiteStore(GovernanceStoreMixin):
                 "batch must contain at least one entity",
             )
         from ..icai.experiment import validate_feedback_candidates
-        validate_feedback_candidates(self, project_id, batch.candidates, expected_digest)
+        from ..gcai.candidates import validate_gcai_candidates
+        gcai_links = validate_gcai_candidates(self, project_id, batch.candidates + batch.replace_candidates, expected_digest)
+        validate_feedback_candidates(self, project_id,
+            tuple(c for c in batch.candidates if c.candidate_id not in gcai_links), expected_digest)
         if (batch.draft_compositions or batch.intrinsic_reports) and not getattr(
             self, "_allow_synthesis_commit", False
         ):
@@ -1009,7 +1038,13 @@ class SQLiteStore(GovernanceStoreMixin):
                     )
                     next_sequence += 1
 
-            self._validate_extraction_references(connection, project_id, batch)
+            self._validate_extraction_references(connection, project_id, batch, gcai_candidate_ids=frozenset(gcai_links))
+            for candidate in batch.candidates:
+                link = gcai_links.get(candidate.candidate_id)
+                if link is not None:
+                    raw = canonical_json_bytes(link)
+                    connection.execute('INSERT INTO gcai_candidate_links(project_id,candidate_id,canonical_json,digest_sha256) VALUES(?,?,?,?)',
+                                       (project_id, candidate.candidate_id, raw, sha256_bytes(raw)))
             self._validate_normalization_references(connection, project_id, batch)
             self._validate_conflict_run_references(connection, project_id, batch)
             self._validate_witness_references(connection, project_id, batch, graph=witness_graph)
@@ -1567,6 +1602,7 @@ class SQLiteStore(GovernanceStoreMixin):
         connection: sqlite3.Connection,
         project_id: str,
         batch: EntityBatch,
+        *, gcai_candidate_ids: frozenset[str] = frozenset(),
     ) -> None:
         from ..extraction.models import (
             AssessmentMethod,
@@ -1600,7 +1636,7 @@ class SQLiteStore(GovernanceStoreMixin):
                 OriginKind.DOCUMENT_IMPLICIT,
                 OriginKind.VALUE_INDUCTION,
             )
-            if inferred and not candidate.origin.evidence_span_ids:
+            if inferred and not candidate.origin.evidence_span_ids and candidate.candidate_id not in gcai_candidate_ids:
                 raise PersistenceError(
                     PersistenceErrorCode.REFERENCE_MISMATCH,
                     "inferred candidate requires at least one evidence span",
