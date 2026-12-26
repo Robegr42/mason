@@ -127,10 +127,11 @@ with SQLiteStore("constitution.sqlite3") as store:
 - Almacén: `CORRUPT_RECORD`, `CORRUPT_STORE`, `UNSUPPORTED_STORE_SCHEMA`, `STORE_CLOSED`, `STORE_ERROR`.
 - Runs: `RUN_NOT_FOUND`, `RUN_ALREADY_EXISTS`, `RUN_STALE_REVISION`, `RUN_INPUT_MISMATCH`, `INVALID_RUN_STATE`, `INVALID_RUN_RECORD`.
 - Referencias de extracción/verificación: `REFERENCE_MISMATCH` para referencias ausentes, cruzadas, obsoletas o con digest distinto.
+- Evaluación y juicios: `GOVERNANCE_DENIED` y `SPLIT_ACCESS_DENIED` para actores sin permiso, consentimiento ausente o test confirmatorio sin apertura previa; además de `STALE_REVISION`, `DUPLICATE_ENTITY`, `ENTITY_NOT_FOUND`, `PROJECT_MISMATCH` y `CORRUPT_RECORD` en sus tablas append-only.
 
 ## Migraciones, integridad y recuperación
 
-- La versión física actual es `13` (migraciones `0001` a `0013`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
+- La versión física actual del árbol es `15` (migraciones `0001` a `0015`). La migración `0002` añade `evidence_assessments` y `gap_suggestions`; `0003` añade `normalization_runs` append-only con índice por proyecto/secuencia; `0014` añade los artefactos de juicios, etiquetas y reportes de CAI-18; `0015` añade los artefactos de inferencia y el vínculo de apertura de test de CAI-19. `store_meta` registra `physical_schema_version`, nombre y fecha de aplicación por migración. Una tabla `normalization_runs` vacía no altera el digest de estado de un almacén v2.
 - Abrir un almacén aplica solo migraciones pendientes dentro de una transacción. Reabrir uno ya migrado es idempotente y no reescribe datos.
 - Una versión física mayor que la soportada produce `UNSUPPORTED_STORE_SCHEMA`. Tablas sin versión registrada, versión no entera o negativa, o fallo al aplicar migraciones producen `CORRUPT_STORE`.
 - Cada lectura verifica payload, digest, decodificación estricta, `record_type`, identidad de fila y recanonicalización; una alteración produce `CORRUPT_RECORD`.
@@ -146,6 +147,7 @@ with SQLiteStore("constitution.sqlite3") as store:
 - Hay CLI constitucional local; no hay Task API, YAML común de tareas, tracker experimental ni BeaverDB. El puente de métricas deberá consumir estos puertos más adelante.
 - Las evaluaciones y sugerencias de vacío no se incluyen en `ConstitutionSnapshot` ni aprueban candidatos; su semántica y límites están en `docs/constitution/verification.md`.
 - Los runs de normalización conservan vistas, pares, clusters y reporte como un solo artefacto inmutable; no fusionan candidatos ni crean relaciones normativas. Ver `docs/constitution/normalization.md`.
+- Los juicios, comparaciones A/B, etiquetas y reportes de CAI-18 son append-only y no forman parte de `ConstitutionSnapshot` ni modifican autoridad o releases. Ver `docs/constitution/judging.md`.
 
 ## Análisis de conflictos CAI-09
 
@@ -174,3 +176,8 @@ La migración física `0011` registra permisos de finalidad de declaraciones, ar
 La migración física `0012` añade preguntas, pools, rondas y eventos de aprendizaje activo al digest del estado. El cierre de una tarea con una nueva anotación de preferencias se realiza en una sola transacción; un pool histórico requiere regeneración. Ver [aprendizaje activo](active-learning.md).
 
 La migración física `0013` añade artefactos y revisiones de evaluación, además de aperturas confirmatorias append-only; forman parte del digest CAS. El test se marca como expuesto antes de leerlo y una apertura fallida no se reutiliza. Ver [casos de evaluación](evaluation-cases.md).
+
+
+## Juicios, calibración y reportes CAI-18
+
+La migración física `0014` añade `judgment_runs`, `principle_judgments`, `ab_comparisons`, `human_calibration_labels` y `judgment_reports`, todas con JSON canónico, digest SHA-256, clave por `project_id` y CAS. `append_judgment_result` confirma el manifiesto del run y el artefacto en una única transacción, de modo que una salida duplicada o inválida no deja un manifiesto de juicio huérfano en `judgment_runs`. Las filas nuevas se incorporan al digest de estado solo cuando existen; los almacenes sin juicios conservan su digest previo. La lectura por proyecto y la validación de referencias son responsabilidad del servicio de evaluación; los detalles de permisos, separación de splits, proveedor local opt-in, métricas y calibración están en [juicios](judging.md).
