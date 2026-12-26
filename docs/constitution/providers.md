@@ -1,6 +1,6 @@
 # Proveedores, plantillas y límites de ejecución constitucional
 
-`mason.constitution.providers` y `mason.constitution.prompts` implementan CAI-04: un puerto mínimo de proveedor generativo, un `FakeProvider` determinista, una plantilla versionada, validación estructurada, autorización de red, presupuestos, reintentos acotados, caché y registro en `RunStore`. El proveedor devuelve datos; nunca recibe autoridad de escritura, ratificación ni cambio de permisos.
+`mason.constitution.providers` y `mason.constitution.prompts` implementan CAI-04 y ampliaciones de CAI-18: un puerto mínimo de proveedor generativo, un `FakeProvider` determinista, plantillas versionadas, validación estructurada, autorización de red, presupuestos, reintentos acotados, caché y registro en `RunStore`. Desde CAI-18 existe además un adaptador local Transformers **opt-in** y un contrato específico para transmisión de insumos de evaluación. El proveedor devuelve datos; nunca recibe autoridad de escritura, ratificación ni cambio de permisos.
 
 ## Decisión sobre `lingo-ai`
 
@@ -17,7 +17,7 @@ Por ello no se crea `mason/constitution/providers/lingo.py` y el adaptador real 
 - `ProviderDescriptor`: `provider_id`, `model_id` y `model_revision`; si la revisión no se conoce se usa explícitamente `"unknown"`.
 - `ProviderMessage`: rol `system`, `user` o `assistant` y contenido acotado.
 - `ProviderResponse`: texto crudo y `ProviderUsage` (`calls`, `input_tokens`, `output_tokens`, `cost_micros`). `cost_micros=None` significa coste desconocido; no se convierte en cero.
-- `Provider`: protocolo con propiedad `descriptor` y método `generate(messages, response_schema, settings) -> ProviderResponse`. No incluye `embed`: no hay consumidor funcional en este lote y se pospone hasta que exista uno.
+- `Provider`: protocolo con propiedad `descriptor` y método `generate(messages, response_schema, settings) -> ProviderResponse`. No incluye `embed`: no hay consumidor funcional en este lote y se pospone hasta que exista uno. `LocalTransformersProvider` y `FakeProvider` declaran `is_local=True`; un proveedor sin declaración local se trata como remoto/desconocido a efectos de transmisión.
 
 `ProviderError` usa códigos `INVALID_REQUEST`, `UNAUTHORIZED_TRANSMISSION`, `BUDGET_EXHAUSTED`, `INVALID_SCHEMA`, `MISSING_EVIDENCE`, `INVALID_SPAN`, `PROVIDER_RATE_LIMIT`, `PROVIDER_TIMEOUT`, `PROVIDER_UNAVAILABLE`, `PROVIDER_CANCELLED`, `UNSUPPORTED_LANGUAGE` y `STALE_REVISION`. Los diagnósticos registrados sanean el texto y no incorporan respuestas crudas ni secretos.
 
@@ -29,7 +29,7 @@ Por ello no se crea `mason/constitution/providers/lingo.py` y el adaptador real 
 - `script` admite `FakeReply` y `ProviderError` para simular respuesta válida, JSON inválido, timeout, rate limit, indisponibilidad y agotamiento de presupuesto. También se pueden variar tokens, coste conocido/desconocido y `default_usage`.
 - `FakePricing` es un precio sintético opt-in por millón de tokens para probar presupuestos estrictos; el núcleo no fija precios reales.
 - `FakeCall` registra mensajes, schema y settings recibidos; `on_call` permite pruebas controladas de reloj o de actualización concurrente de un run.
-- Sus fixtures son sintéticos y no contienen secretos.
+- Sus fixtures son sintéticos y no contienen secretos. En pruebas de jueces (CAI-18) admite secuencias guionizadas para ejecutar ambos órdenes A/B y simular salidas inválidas o repetidas.
 
 ## Plantillas versionadas
 
@@ -60,6 +60,7 @@ La autorización se comprueba antes de consultar la caché o invocar al proveedo
 - Cada `SourceRecord` debe tener permiso `allowed` con `allow_remote_processing=True` para una finalidad autorizada y un estado distinto de `rejected`, `unavailable` y `review_required`.
 - Cada `EvidenceSpan` debe pertenecer a una fuente/revisión autorizada de la petición. Una fuente sin permiso remoto bloquea la llamada y la caché, aunque exista una entrada previa.
 - `UNAUTHORIZED_TRANSMISSION` no se reintenta. Los ajustes con claves o campos tipo credencial (`api_key`, `secret`, `password`, `token`, etc.) se rechazan antes de crear el run.
+- Para evaluaciones (CAI-18), `EvaluationTransmission`/`TransmissionInput` exigen consentimiento de evaluación y `allow_remote_processing` para todos los insumos (caso, rúbrica, principio y respuestas), además de la finalidad `evaluation` en la política. Los permisos de fuentes documentales no autorizan esta transmisión. Un proveedor local declarado no transmite datos; uno remoto o desconocido se rechaza si falta algún requisito.
 
 ## Límites, coste y reintentos
 
@@ -98,9 +99,18 @@ Solo se guardan resultados ya validados como JSON canónico, nunca respuestas cr
 - Un acierto de caché añade un diagnóstico `CACHE_HIT`; un fallo registra el código del error. Los manifiestos no contienen claves, settings, prompts ni texto de fuentes.
 - Una versión obsoleta del run propaga el error de contrato de CAI-02 (`RUN_STALE_REVISION`) y no se silencia.
 
+## Adaptador local opt-in CAI-18
+
+`LocalTransformersProvider` vive en `mason/constitution/providers/local_transformers.py` y se exporta desde `mason.constitution.providers`. No importa `torch`, `transformers` ni `mason.chat` al cargar el módulo ni al construir el objeto; las importaciones y la carga de pesos ocurren solo en la primera llamada a `generate`.
+
+- Requiere rutas locales existentes de modelo y tokenizador (el tokenizador usa la ruta del modelo por defecto) y rechaza URLs, cadenas vacías o rutas ausentes con `INVALID_REQUEST`.
+- Se pasan `local_files_only=True` y `trust_remote_code=False` al cargador; no descarga pesos ni ejecuta código remoto. Un runtime o loader puede inyectarse para pruebas.
+- El uso de tokens se registra; `cost_micros=None` por defecto (coste desconocido), de modo que los presupuestos monetarios estrictos fallan cerrados si no hay estimación fiable.
+- La salida se valida con el mismo `ProviderExecutor` y queda registrada en `RunStore`; JSON inválido, evidencia inexistente o excepciones del runtime no se convierten en aciertos.
+
 ## Límites actuales
 
-- No hay adaptador real de proveedor ni integración con `lingo-ai`; la red real no se usa en la suite.
-- La plantilla prepara CAI-05, pero no implementa extracción de principios, conversión a `Candidate`, verificación documental completa ni evaluación.
+- No hay adaptador remoto ni integración con `lingo-ai`; el adaptador local Transformers es opt-in y la suite normal no importa sus bibliotecas ni descarga modelos. No se ha ejecutado un modelo real en la verificación offline.
+- Las plantillas preparan extracción (CAI-05), verificación (CAI-06) y juicio conductual (CAI-18); no implementan por sí solas un juez semántico fiable, extracción de `Candidate` ni evaluación conductual completa de CAI-19.
 - La validación JSON y el delimitado de datos reducen el riesgo de prompt injection, pero no lo eliminan: ninguna salida del modelo adquiere autoridad normativa por sí sola.
 - No se fijan precios reales ni se prometen presupuestos monetarios exactos sin estimación y uso fiables del proveedor.
