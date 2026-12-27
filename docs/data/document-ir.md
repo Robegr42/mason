@@ -1,6 +1,6 @@
 # DocumentIR 1.0 y 1.1
 
-`mason.data` implementa un contrato documental en memoria y snapshots canónicos. No implementa extracción de formatos reales, almacenamiento, scanner, vistas de corpus ni autorización de entrenamiento. `SourceRecord`, `SourcePermission`, `DocumentRevision` y `EvidenceSpan` siguen siendo los contratos de `mason.contracts`; `Source` vincula un registro con bytes verificados, sin duplicar sus metadatos. El registro y el extractor falso son herramientas para integrar y probar extractores futuros, no parsers de producción.
+`mason.data` implementa un contrato documental en memoria, snapshots canónicos y almacenamiento local inmutable por proyecto (`SnapshotStore` en `docs/data/pipeline-txt.md`). Incluye inventario local, extracción TXT (`plaintext.md`), extracción Markdown (`markdown.md`) y vistas derivadas TXT/Markdown por documento; no implementa autorización de entrenamiento ni vistas de conocimiento/constitucionales. `SourceRecord`, `SourcePermission`, `DocumentRevision` y `EvidenceSpan` siguen siendo los contratos de `mason.contracts`; `Source` vincula un registro con bytes verificados, sin duplicar sus metadatos. El registro admite extractores explícitos (TXT y Markdown local). Las vistas derivadas no sustituyen al snapshot para evidencia exacta y se etiquetan con revisión y digest propios.
 
 ## Estructura e identidad
 
