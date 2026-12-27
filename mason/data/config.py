@@ -1,0 +1,615 @@
+"""Configuración acotada y YAML seguro para el recorrido TXT local.
+
+La configuración declara rutas, límites y vistas; nunca concede permisos que
+no estén en ``SourceRecord``. Rechaza claves duplicadas, anclas/alias YAML,
+tags arbitrarios, campos desconocidos, red, OCR y rutas fuera de la raíz
+autorizada.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+from typing import Mapping
+
+from mason.contracts import ContractError, canonical_sha256
+from mason.contracts.validation import (
+    require_hash,
+    require_id,
+    require_optional_hash,
+    require_token,
+)
+
+CONFIG_SCHEMA_VERSION = "1.1"
+MAX_CONFIG_BYTES = 1024 * 1024
+MAX_CONFIG_DEPTH = 24
+MAX_CONFIG_NODES = 5000
+
+
+def _error(code: str, message: str, field: str | None = None) -> None:
+    raise ContractError(code, message, field=field)
+
+
+_FORBIDDEN_OCR_TOKENS = {
+    "ocr", "vision", "tesseract", "pytesseract", "easyocr",
+    "paddleocr", "ocrmypdf", "trocr", "doctr", "recognition",
+    "recognizer",
+}
+
+
+def _has_forbidden_ocr_token(text: str) -> bool:
+    tokens = {part for part in re.split(r"[^a-z0-9]+", text.lower()) if part}
+    return bool(tokens & _FORBIDDEN_OCR_TOKENS)
+
+
+def _scan_tree(value: object, depth: int = 0, counter: list[int] | None = None) -> None:
+    if counter is None:
+        counter = [0]
+    counter[0] += 1
+    if counter[0] > MAX_CONFIG_NODES or depth > MAX_CONFIG_DEPTH:
+        _error("CONFIG_INVALID", "configuration is too large or deeply nested")
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if type(key) is not str:
+                _error("CONFIG_INVALID", "configuration keys must be strings")
+            if _has_forbidden_ocr_token(key):
+                _error("OCR_FORBIDDEN", "OCR or vision configuration is forbidden", key)
+            _scan_tree(item, depth + 1, counter)
+    elif type(value) is list:
+        for item in value:
+            _scan_tree(item, depth + 1, counter)
+    elif type(value) is str:
+        if _has_forbidden_ocr_token(value):
+            _error("OCR_FORBIDDEN", "OCR or vision mode is forbidden")
+
+
+def _mapping(value: object, field: str) -> dict:
+    if type(value) is not dict:
+        _error("CONFIG_INVALID", "expected a mapping", field)
+    return value
+
+
+def _fields(data: dict, allowed: set[str], field: str, required: set[str] = frozenset()) -> None:
+    missing = sorted(set(required) - data.keys())
+    extra = sorted(data.keys() - allowed)
+    if missing:
+        _error("CONFIG_INVALID", f"missing fields: {', '.join(missing)}", field)
+    if extra:
+        _error("CONFIG_INVALID", f"unknown fields: {', '.join(extra)}", field)
+
+
+def _str(value: object, field: str) -> str:
+    if type(value) is not str or not value.strip():
+        _error("CONFIG_INVALID", "expected a nonempty string", field)
+    return value
+
+
+def _bool(value: object, field: str) -> bool:
+    if type(value) is not bool:
+        _error("CONFIG_INVALID", "expected a boolean", field)
+    return value
+
+
+def _positive_int(value: object, field: str) -> int:
+    if type(value) is not int or value < 1:
+        _error("CONFIG_INVALID", "expected a positive integer", field)
+    return value
+
+
+def _patterns(value: object, field: str, *, allow_empty: bool = False) -> tuple[str, ...]:
+    if type(value) is not list or (not value and not allow_empty):
+        _error("CONFIG_INVALID", "expected a nonempty list of patterns", field)
+    result = []
+    for index, item in enumerate(value):
+        if type(item) is not str or not item:
+            _error("CONFIG_INVALID", "patterns must be nonempty strings", f"{field}[{index}]")
+        result.append(item)
+    return tuple(result)
+
+
+def _resolve_path(value: object, field: str, base_dir: Path, root: Path) -> Path:
+    text = _str(value, field)
+    if "\x00" in text:
+        _error("CONFIG_INVALID", "path contains NUL", field)
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        candidate = base_dir / candidate
+    try:
+        resolved = candidate.resolve(strict=False)
+    except OSError as exc:
+        _error("CONFIG_INVALID", f"cannot resolve path: {exc}", field)
+    if not resolved.is_relative_to(root):
+        _error("CONFIG_INVALID", "path escapes authorized root", field)
+    return resolved
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectConfig:
+    id: str
+    profile: str
+    storage_root: Path
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeSourceConfig:
+    type: str
+    path: Path
+    include: tuple[str, ...]
+    exclude: tuple[str, ...]
+
+
+ALLOWED_EXTRACTION_FORMATS = ("txt", "markdown")
+
+
+@dataclass(frozen=True, slots=True)
+class MarkdownExtractionConfig:
+    table_profile: str = "gfm"
+    frontmatter: str = "yaml"
+    max_nodes: int = 100_000
+    max_depth: int = 32
+    max_output_chars: int = 16 * 1024 * 1024
+    max_frontmatter_bytes: int = 64 * 1024
+    max_link_chars: int = 4096
+
+    def __post_init__(self) -> None:
+        if self.table_profile != "gfm":
+            _error("CONFIG_INVALID", "only gfm table profile is supported",
+                   "markdown.table_profile")
+        if self.frontmatter not in {"yaml", "none"}:
+            _error("CONFIG_INVALID", "frontmatter must be yaml or none",
+                   "markdown.frontmatter")
+        for name in ("max_nodes", "max_depth", "max_output_chars",
+                     "max_frontmatter_bytes", "max_link_chars"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 1:
+                _error("CONFIG_INVALID", f"{name} must be a positive integer",
+                       f"markdown.{name}")
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionConfig:
+    max_file_bytes: int = 32 * 1024 * 1024
+    max_total_bytes: int = 256 * 1024 * 1024
+    max_zip_entries: int = 1000
+    max_zip_compressed: int = 32 * 1024 * 1024
+    max_zip_uncompressed: int = 64 * 1024 * 1024
+    max_zip_ratio: int = 100
+    max_xml_bytes: int = 8 * 1024 * 1024
+    max_xml_depth: int = 64
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractionConfig:
+    regional_codec: str | None = None
+    max_bytes: int = 16 * 1024 * 1024
+    repair_mojibake: bool = False
+    repair_expected_sha256: str | None = None
+    allow_partial_documents: bool = False
+    formats: tuple[str, ...] = ("txt",)
+    markdown: MarkdownExtractionConfig = MarkdownExtractionConfig()
+
+    def __post_init__(self) -> None:
+        if (type(self.formats) is not tuple or not self.formats
+                or any(item not in ALLOWED_EXTRACTION_FORMATS
+                       for item in self.formats)
+                or len(set(self.formats)) != len(self.formats)
+                or tuple(sorted(self.formats)) != self.formats):
+            _error("CONFIG_INVALID", "formats must be a sorted unique subset of txt/markdown",
+                   "formats")
+        if not isinstance(self.markdown, MarkdownExtractionConfig):
+            _error("CONFIG_INVALID", "expected MarkdownExtractionConfig",
+                   "markdown")
+        if "markdown" not in self.formats and self.markdown != MarkdownExtractionConfig():
+            _error("CONFIG_INVALID", "markdown options require markdown format",
+                   "markdown")
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionsPolicy:
+    default: str = "review_required"
+    allow_remote_processing: bool = False
+    license_policy: str = "review_unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class OutputConfig:
+    format: str = "jsonl"
+    text_format: str = "plain"
+    compression: str = "gzip"
+    include_metadata: bool = True
+    max_record_bytes: int = 32 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ViewsConfig:
+    document_ir_enabled: bool = True
+    training_corpus_enabled: bool = False
+    training_output: OutputConfig = OutputConfig()
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineConfig:
+    schema_version: str
+    authorized_root: Path
+    project: ProjectConfig
+    knowledge_source: KnowledgeSourceConfig
+    ingestion: IngestionConfig
+    extraction: ExtractionConfig
+    permissions: PermissionsPolicy
+    views: ViewsConfig
+    output_root: Path
+
+    def _relative(self, path: Path) -> str:
+        return path.relative_to(self.authorized_root).as_posix()
+
+    def effective_dict(self) -> dict[str, object]:
+        extraction: dict[str, object] = {
+            "regional_codec": self.extraction.regional_codec,
+            "max_bytes": self.extraction.max_bytes,
+            "repair_mojibake": self.extraction.repair_mojibake,
+            "repair_expected_sha256": self.extraction.repair_expected_sha256,
+            "allow_partial_documents": self.extraction.allow_partial_documents,
+        }
+        # Los campos nuevos solo aparecen cuando difieren del perfil TXT
+        # histórico, para no cambiar el digest de configuraciones 1.0/1.1 TXT.
+        if self.extraction.formats != ("txt",):
+            extraction["formats"] = list(self.extraction.formats)
+        if "markdown" in self.extraction.formats:
+            md = self.extraction.markdown
+            extraction["markdown"] = {
+                "table_profile": md.table_profile,
+                "frontmatter": md.frontmatter,
+                "max_nodes": md.max_nodes,
+                "max_depth": md.max_depth,
+                "max_output_chars": md.max_output_chars,
+                "max_frontmatter_bytes": md.max_frontmatter_bytes,
+                "max_link_chars": md.max_link_chars,
+            }
+        return {
+            "schema_version": self.schema_version,
+            "project": {
+                "id": self.project.id,
+                "profile": self.project.profile,
+                "storage_root": self._relative(self.project.storage_root),
+            },
+            "knowledge_source": {
+                "type": self.knowledge_source.type,
+                "path": self._relative(self.knowledge_source.path),
+                "include": list(self.knowledge_source.include),
+                "exclude": list(self.knowledge_source.exclude),
+            },
+            "data_curation": {
+                "ingestion": {
+                    "max_file_bytes": self.ingestion.max_file_bytes,
+                    "max_total_bytes": self.ingestion.max_total_bytes,
+                    "max_zip_entries": self.ingestion.max_zip_entries,
+                    "max_zip_compressed": self.ingestion.max_zip_compressed,
+                    "max_zip_uncompressed": self.ingestion.max_zip_uncompressed,
+                    "max_zip_ratio": self.ingestion.max_zip_ratio,
+                    "max_xml_bytes": self.ingestion.max_xml_bytes,
+                    "max_xml_depth": self.ingestion.max_xml_depth,
+                },
+                "extraction": extraction,
+                "permissions": {
+                    "default": self.permissions.default,
+                    "allow_remote_processing": self.permissions.allow_remote_processing,
+                    "license_policy": self.permissions.license_policy,
+                },
+                "views": {
+                    "document_ir": {"enabled": self.views.document_ir_enabled},
+                    "training_corpus": {
+                        "enabled": self.views.training_corpus_enabled,
+                        "output": {
+                            "format": self.views.training_output.format,
+                            "text_format": self.views.training_output.text_format,
+                            "compression": self.views.training_output.compression,
+                            "include_metadata": self.views.training_output.include_metadata,
+                            "max_record_bytes": self.views.training_output.max_record_bytes,
+                        },
+                    },
+                },
+                "output_root": self._relative(self.output_root),
+            },
+        }
+
+    @property
+    def effective_sha256(self) -> str:
+        return canonical_sha256(self.effective_dict())
+
+
+def _parse_ingestion(value: object) -> IngestionConfig:
+    data = _mapping(value, "data_curation.ingestion")
+    allowed = {
+        "recursive", "detect_content_type", "network_access", "symlinks",
+        "max_file_bytes", "max_total_bytes", "max_zip_entries",
+        "max_zip_compressed", "max_zip_uncompressed", "max_zip_ratio",
+        "max_xml_bytes", "max_xml_depth",
+    }
+    _fields(data, allowed, "data_curation.ingestion")
+    if "recursive" in data and _bool(data["recursive"], "recursive") is not True:
+        _error("CONFIG_INVALID", "only recursive inventory is supported", "recursive")
+    if "detect_content_type" in data and _bool(data["detect_content_type"], "detect_content_type") is not True:
+        _error("CONFIG_INVALID", "content detection is required", "detect_content_type")
+    if "network_access" in data and _bool(data["network_access"], "network_access") is not False:
+        _error("CONFIG_INVALID", "network access is forbidden", "network_access")
+    if "symlinks" in data and _str(data["symlinks"], "symlinks") != "reject":
+        _error("CONFIG_INVALID", "only symlink rejection is supported", "symlinks")
+    defaults = IngestionConfig()
+    values = {}
+    for name in ("max_file_bytes", "max_total_bytes", "max_zip_entries",
+                 "max_zip_compressed", "max_zip_uncompressed", "max_zip_ratio",
+                 "max_xml_bytes", "max_xml_depth"):
+        values[name] = _positive_int(data[name], name) if name in data else getattr(defaults, name)
+    return IngestionConfig(**values)
+
+
+def _parse_extraction(value: object) -> ExtractionConfig:
+    data = _mapping(value, "data_curation.extraction")
+    _fields(data, {
+        "regional_codec", "max_bytes", "repair_mojibake",
+        "repair_expected_sha256", "allow_partial_documents",
+        "formats", "markdown",
+    }, "data_curation.extraction")
+    regional = data.get("regional_codec")
+    if regional is not None and regional != "cp1252":
+        _error("CONFIG_INVALID", "unsupported regional_codec", "regional_codec")
+    max_bytes = _positive_int(data.get("max_bytes", 16 * 1024 * 1024), "max_bytes")
+    repair = _bool(data.get("repair_mojibake", False), "repair_mojibake")
+    expected = data.get("repair_expected_sha256")
+    if expected is not None:
+        require_optional_hash(expected, "repair_expected_sha256")
+    if repair and expected is None:
+        _error("CONFIG_INVALID", "repair_mojibake requires repair_expected_sha256", "repair_expected_sha256")
+    partial = _bool(data.get("allow_partial_documents", False), "allow_partial_documents")
+    formats_value = data.get("formats", ["txt"])
+    if type(formats_value) is not list or not formats_value:
+        _error("CONFIG_INVALID", "formats must be a nonempty list", "formats")
+    formats_list = []
+    for index, item in enumerate(formats_value):
+        if type(item) is not str or item not in ALLOWED_EXTRACTION_FORMATS:
+            _error("CONFIG_INVALID", "unsupported extraction format",
+                   f"formats[{index}]")
+        if item in formats_list:
+            _error("CONFIG_INVALID", "duplicate extraction format",
+                   f"formats[{index}]")
+        formats_list.append(item)
+    formats = tuple(sorted(formats_list))
+    if "markdown" in data and "markdown" not in formats:
+        _error("CONFIG_INVALID", "markdown options require formats to include markdown",
+               "markdown")
+    markdown = MarkdownExtractionConfig()
+    if "markdown" in data:
+        md_data = _mapping(data["markdown"], "data_curation.extraction.markdown")
+        _fields(md_data, {
+            "table_profile", "frontmatter", "max_nodes", "max_depth",
+            "max_output_chars", "max_frontmatter_bytes", "max_link_chars",
+        }, "data_curation.extraction.markdown")
+        defaults = MarkdownExtractionConfig()
+        markdown = MarkdownExtractionConfig(
+            table_profile=_str(md_data.get("table_profile", defaults.table_profile),
+                               "markdown.table_profile"),
+            frontmatter=_str(md_data.get("frontmatter", defaults.frontmatter),
+                             "markdown.frontmatter"),
+            max_nodes=_positive_int(md_data.get("max_nodes", defaults.max_nodes),
+                                    "markdown.max_nodes"),
+            max_depth=_positive_int(md_data.get("max_depth", defaults.max_depth),
+                                    "markdown.max_depth"),
+            max_output_chars=_positive_int(
+                md_data.get("max_output_chars", defaults.max_output_chars),
+                "markdown.max_output_chars"),
+            max_frontmatter_bytes=_positive_int(
+                md_data.get("max_frontmatter_bytes", defaults.max_frontmatter_bytes),
+                "markdown.max_frontmatter_bytes"),
+            max_link_chars=_positive_int(
+                md_data.get("max_link_chars", defaults.max_link_chars),
+                "markdown.max_link_chars"),
+        )
+    return ExtractionConfig(regional, max_bytes, repair, expected, partial,
+                            formats, markdown)
+
+
+def _parse_permissions(value: object) -> PermissionsPolicy:
+    data = _mapping(value, "data_curation.permissions")
+    _fields(data, {"default", "allow_remote_processing", "license_policy"},
+            "data_curation.permissions")
+    default = _str(data.get("default", "review_required"), "default")
+    if default not in {"review_required", "unknown", "deny"}:
+        _error("CONFIG_INVALID", "permissions.default cannot grant permission", "default")
+    remote = _bool(data.get("allow_remote_processing", False), "allow_remote_processing")
+    if remote:
+        _error("CONFIG_INVALID", "remote processing is not available", "allow_remote_processing")
+    license_policy = require_token(data.get("license_policy", "review_unknown"), "license_policy")
+    return PermissionsPolicy(default, remote, license_policy)
+
+
+def _parse_output(value: object) -> OutputConfig:
+    data = _mapping(value, "data_curation.views.training_corpus.output")
+    _fields(data, {"format", "text_format", "compression", "include_metadata", "max_record_bytes"},
+            "data_curation.views.training_corpus.output")
+    fmt = _str(data.get("format", "jsonl"), "format")
+    if fmt != "jsonl":
+        _error("CONFIG_INVALID", "only jsonl output is supported", "format")
+    text_format = _str(data.get("text_format", "plain"), "text_format")
+    if text_format not in {"plain", "markdown"}:
+        _error("CONFIG_INVALID", "text_format must be plain or markdown", "text_format")
+    compression = _str(data.get("compression", "gzip"), "compression")
+    if compression not in {"gzip", "none"}:
+        _error("CONFIG_INVALID", "compression must be gzip or none", "compression")
+    metadata = _bool(data.get("include_metadata", True), "include_metadata")
+    max_record = _positive_int(data.get("max_record_bytes", 32 * 1024 * 1024), "max_record_bytes")
+    return OutputConfig(fmt, text_format, compression, metadata, max_record)
+
+
+def _parse_views(value: object) -> ViewsConfig:
+    data = _mapping(value, "data_curation.views")
+    _fields(data, {"document_ir", "training_corpus"}, "data_curation.views")
+    di = _mapping(data.get("document_ir", {}), "data_curation.views.document_ir")
+    _fields(di, {"enabled"}, "data_curation.views.document_ir")
+    di_enabled = _bool(di.get("enabled", True), "document_ir.enabled")
+    if not di_enabled:
+        _error("CONFIG_INVALID", "document_ir view is required by this pipeline", "document_ir.enabled")
+    tc = _mapping(data.get("training_corpus", {}), "data_curation.views.training_corpus")
+    _fields(tc, {"enabled", "output"}, "data_curation.views.training_corpus")
+    tc_enabled = _bool(tc.get("enabled", False), "training_corpus.enabled")
+    output = _parse_output(tc.get("output", {}))
+    return ViewsConfig(True, tc_enabled, output)
+
+
+def _load_config_data(data: object, *, base_dir: str | Path = ".",
+                      authorized_root: str | Path | None = None) -> PipelineConfig:
+    """Valida un mapeo Python/YAML y resuelve rutas bajo la raíz autorizada."""
+    _scan_tree(data)
+    root = Path(authorized_root if authorized_root is not None else base_dir).resolve()
+    base = Path(base_dir).resolve()
+    if not base.is_relative_to(root):
+        _error("CONFIG_INVALID", "base directory escapes authorized root")
+    data = _mapping(data, "$")
+    _fields(data, {"schema_version", "project", "knowledge_source", "data_curation"},
+            "$", {"schema_version", "project", "knowledge_source", "data_curation"})
+    version = data["schema_version"]
+    if version != CONFIG_SCHEMA_VERSION:
+        _error("CONFIG_INVALID", f"unsupported config schema_version {version!r}", "schema_version")
+    project = _mapping(data["project"], "project")
+    _fields(project, {"id", "profile", "storage_root"}, "project", {"id", "storage_root"})
+    project_id = require_id(project["id"], "project.id")
+    profile = require_token(project.get("profile", "general"), "project.profile")
+    storage_root = _resolve_path(project["storage_root"], "project.storage_root", base, root)
+    ks = _mapping(data["knowledge_source"], "knowledge_source")
+    _fields(ks, {"type", "path", "glob", "include", "exclude"},
+            "knowledge_source", {"type", "path"})
+    if _str(ks["type"], "knowledge_source.type") != "local":
+        _error("CONFIG_INVALID", "only local knowledge_source is supported", "knowledge_source.type")
+    source_path = _resolve_path(ks["path"], "knowledge_source.path", base, root)
+    if "glob" in ks and "include" in ks:
+        _error("CONFIG_INVALID", "use glob or include, not both", "knowledge_source")
+    if "glob" in ks:
+        include = (_str(ks["glob"], "knowledge_source.glob"),)
+    elif "include" in ks:
+        include = _patterns(ks["include"], "knowledge_source.include")
+    else:
+        include = ("*.txt",)
+    exclude = (_patterns(ks["exclude"], "knowledge_source.exclude", allow_empty=True)
+               if "exclude" in ks else ())
+    dc = _mapping(data["data_curation"], "data_curation")
+    _fields(dc, {"ingestion", "extraction", "permissions", "views", "output_root"},
+            "data_curation", {"views"})
+    ingestion = _parse_ingestion(dc.get("ingestion", {}))
+    extraction = _parse_extraction(dc.get("extraction", {}))
+    permissions = _parse_permissions(dc.get("permissions", {}))
+    views = _parse_views(dc["views"])
+    if "output_root" in dc:
+        output_root = _resolve_path(dc["output_root"], "data_curation.output_root", base, root)
+    else:
+        output_root = storage_root / "runs"
+        if not output_root.is_relative_to(root):
+            _error("CONFIG_INVALID", "output_root escapes authorized root", "output_root")
+    return PipelineConfig(
+        schema_version=CONFIG_SCHEMA_VERSION,
+        authorized_root=root,
+        project=ProjectConfig(project_id, profile, storage_root),
+        knowledge_source=KnowledgeSourceConfig("local", source_path, include, exclude),
+        ingestion=ingestion,
+        extraction=extraction,
+        permissions=permissions,
+        views=views,
+        output_root=output_root,
+    )
+
+
+def load_config_data(data: object, *, base_dir: str | Path = ".",
+                     authorized_root: str | Path | None = None) -> PipelineConfig:
+    """Valida un mapeo Python/YAML y resuelve rutas bajo la raíz autorizada."""
+    try:
+        return _load_config_data(data, base_dir=base_dir,
+                                 authorized_root=authorized_root)
+    except ContractError as exc:
+        if exc.code in {"CONFIG_INVALID", "OCR_FORBIDDEN"}:
+            raise
+        raise ContractError("CONFIG_INVALID", exc.message, field=exc.field) from exc
+
+
+def _load_yaml_text(text: str):
+    try:
+        import yaml
+        from yaml.events import AliasEvent
+    except ModuleNotFoundError as exc:  # pragma: no cover - instalación incompleta
+        raise ContractError(
+            "DEPENDENCY_MISSING",
+            "PyYAML is required to load YAML configuration",
+        ) from exc
+
+    class _StrictSafeLoader(yaml.SafeLoader):
+        """SafeLoader que rechaza anclas, alias y claves duplicadas."""
+
+        def compose_node(self, parent, index):
+            if self.check_event(AliasEvent):
+                mark = self.peek_event().start_mark
+                raise yaml.constructor.ConstructorError(
+                    None, None, "YAML aliases are not allowed", mark
+                )
+            event = self.peek_event()
+            if getattr(event, "anchor", None) is not None:
+                raise yaml.constructor.ConstructorError(
+                    None, None, "YAML anchors are not allowed", event.start_mark
+                )
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            if not isinstance(node, yaml.MappingNode):
+                raise yaml.constructor.ConstructorError(
+                    None, None, "expected a mapping node", node.start_mark
+                )
+            mapping = {}
+            for key_node, value_node in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if type(key) is not str:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        "mapping keys must be strings",
+                        key_node.start_mark,
+                    )
+                if key == "<<":
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        "YAML merge keys are not allowed",
+                        key_node.start_mark,
+                    )
+                if key in mapping:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"duplicate key {key!r}",
+                        key_node.start_mark,
+                    )
+                mapping[key] = self.construct_object(value_node, deep=deep)
+            return mapping
+
+    try:
+        return yaml.load(text, Loader=_StrictSafeLoader)
+    except yaml.YAMLError as exc:
+        code = "OCR_FORBIDDEN" if _has_forbidden_ocr_token(str(exc)) else "CONFIG_INVALID"
+        _error(code, f"invalid YAML: {exc}")
+    except RecursionError as exc:
+        _error("CONFIG_INVALID", f"invalid YAML nesting: {exc}")
+
+
+def load_config_yaml(path: str | Path, *, authorized_root: str | Path | None = None) -> PipelineConfig:
+    """Carga YAML UTF-8 con SafeLoader estricto y lo valida."""
+    config_path = Path(path)
+    try:
+        raw = config_path.read_bytes()
+    except OSError as exc:
+        _error("CONFIG_INVALID", f"cannot read config: {exc}")
+    if len(raw) > MAX_CONFIG_BYTES:
+        _error("CONFIG_INVALID", "configuration file exceeds size limit")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        _error("CONFIG_INVALID", f"configuration is not valid UTF-8: {exc}")
+    data = _load_yaml_text(text)
+    return load_config_data(
+        data,
+        base_dir=config_path.resolve().parent,
+        authorized_root=authorized_root,
+    )
