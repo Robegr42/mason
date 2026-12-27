@@ -1,0 +1,17 @@
+# Extracción local de texto
+
+`PlaintextExtractor` se registra explícitamente en `ExtractorRegistry`; `dispatch` recibe entradas `text` admisibles y un `Source` con bytes y hash verificados. El extractor no asigna permisos. El límite predeterminado es 16 MiB; los bytes ya están en memoria y no se afirma procesamiento streaming. Un archivo vacío, los controles binarios y las secuencias inválidas fallan con diagnóstico y ubicación cuando está disponible, sin sustituciones. U+FFFD preexistente produce un documento parcial, no evidencia resoluble.
+
+## Política de codecs
+
+El orden es BOM UTF-8/16/32, evidencia estructural UTF-16/32 sin BOM, UTF-8 estricto y, únicamente si se configura, Windows-1252 estricto. El diagnóstico `TEXT_CODEC` registra el codec y la clase de evidencia (`bom`, `structural`, `strict_utf8` o `configured`); ninguna es una probabilidad calibrada. Si se usa el fallback regional se registra también el offset del fallo UTF-8. Los bytes se decodifican enteros y estrictamente, incluso cuando el inventario ha aceptado una muestra.
+
+Para UTF sin BOM la heurística requiere al menos 16 unidades y que al menos el 85 % de las unidades de los primeros 4096 bytes tenga el patrón de caracteres ASCII y ceros de un único orden de bytes, prefiriendo anchura 32 ante la ambigüedad con 16. Es evidencia estructural, no prueba lingüística ni de formato: un binario puede imitarla. El inventario aplica esta heurística solo a `.txt` como clasificación provisional; el extractor valida todos los bytes y rechaza controles. Textos breves o predominantemente no latinos sin BOM pueden carecer de esa evidencia y se rechazan; no se inventa una recuperación. No se integra ningún detector estadístico no calibrado.
+
+Si UTF-8 falla y se ha autorizado CP1252, la coexistencia de una secuencia compatible con UTF-8 multibyte y bytes inválidos produce `MIXED_ENCODING_SUSPECTED` y rechazo, sin reconstrucción localizada. Es una señal conservadora, susceptible de falsos positivos; otras mezclas son indistinguibles de texto regional válido y no se garantiza su detección. Patrones posibles de mojibake producen advertencia. Ninguna decodificación por sí sola prueba fidelidad ni autorización de uso.
+
+## Texto, reparación y procedencia
+
+CRLF y CR se convierten a LF y se cuenta cada CR; el diagnóstico registra tamaños y bloque afectado. La reparación reversible CP1252/UTF-8 requiere `repair_mojibake=True` **y** `repair_expected_sha256` igual al hash exacto UTF-8 del texto completo reparado antes de normalizar LF. Es una operación explícita con evidencia externa sobre todo el texto, no una corrección automática de prosa: si el hash no coincide, o la conversión estricta y reversible no es posible, se conserva el texto y se advierte. La operación y sus tamaños quedan reportados; no se almacenan textos en diagnósticos. El llamador debe revisar también código y símbolos antes de proporcionar el hash. No se aplica NFC, corrección ortográfica ni otra transformación textual.
+
+El único bloque conserva todo el texto y sus saltos, incluyendo párrafos, versos, listas e indentación de código; no pretende clasificarlos. Sus offsets son puntos de código Unicode del texto derivado. El localizador `text:0` identifica el bloque, no posiciones en los bytes originales. El digest de hojas y la revisión 1.1 incluyen fuente, configuración y versión; no reinterpretan revisiones históricas `utf8`. El consumidor conserva los bytes fuente y gobierna su acceso. Los cambios de configuración generan otra revisión aunque el texto no cambie.
