@@ -293,6 +293,10 @@ def _preflight(
         protocol = _load_evaluation(connection, project_id, config.protocol_id, "experiment_protocol")
         dataset = _load_evaluation(connection, project_id, config.dataset_id, "eval_dataset")
         governance = store._gov_policy(connection, project_id)
+        if config.split == 'test':
+            deviations = connection.execute("SELECT artifact_id FROM evaluation_artifacts WHERE project_id=? AND artifact_type='evaluation_deviation'", (project_id,)).fetchall()
+            if any(_load_evaluation(connection, project_id, item['artifact_id'], 'evaluation_deviation')['protocol_id'] == config.protocol_id for item in deviations):
+                raise InferenceError(InferenceErrorCode.PROTOCOL_MISMATCH, 'deviated protocol cannot run confirmatory test')
 
     try:
         ExperimentProtocol.from_dict(protocol)
@@ -1724,6 +1728,8 @@ class _Runner:
                 "status": status,
                 "stop_reason": stop_reason,
                 "release_digest": self.config.release_digest,
+                "experimental_ablation_id": self.config.versions.get("ablation_spec_id"),
+                "experimental_ablation_digest": self.config.versions.get("ablation_spec_digest"),
                 "protocol_digest": self.config.protocol_digest,
                 "dataset_digest": self.config.dataset_digest,
                 "case_count": len(self.cases),
@@ -1863,6 +1869,28 @@ def _finish_root_manifest(store, project_id, run, root):
                        output_tokens=usage["output_tokens"], cost_micros=usage["cost_micros"]))
 
 
+def _require_paired_gate_if_reserved(store, project_id, config):
+    if config.split != 'test':
+        return False
+    with store._read_transaction() as connection:
+        rows = connection.execute("SELECT artifact_id FROM evaluation_artifacts WHERE project_id=? AND artifact_type='paired_protocol'", (project_id,)).fetchall()
+        for row in rows:
+            paired = _load_evaluation(connection, project_id, row['artifact_id'], 'paired_protocol')
+            if config.protocol_id not in (paired['left_config']['protocol_id'], paired['right_config']['protocol_id']):
+                continue
+            digest = canonical_sha256(paired)
+            try:
+                opened = _load_evaluation(connection, project_id, 'paired-open-' + digest[:32], 'paired_test_opening')
+            except PersistenceError as exc:
+                if exc.code == PersistenceErrorCode.ENTITY_NOT_FOUND.value:
+                    raise InferenceError(InferenceErrorCode.SPLIT_ACCESS_DENIED, 'paired gate must be opened before child execution') from exc
+                raise
+            if opened['paired_protocol_digest'] != digest:
+                raise InferenceError(InferenceErrorCode.PROTOCOL_MISMATCH, 'paired opening digest differs')
+            return True
+    return False
+
+
 def run_inference_evaluation(
     store,
     project_id: str,
@@ -1898,6 +1926,10 @@ def run_inference_evaluation(
         )
     except PersistenceError as exc:
         raise InferenceError(InferenceErrorCode.PROTOCOL_MISMATCH, exc.message) from exc
+
+    paired_gate_open = _require_paired_gate_if_reserved(store, project_id, config)
+    from ..evaluation.ablation import approved_ablation_snapshot
+    effective_snapshot, ablation = approved_ablation_snapshot(store, project_id, config, release, allow_paired_test=paired_gate_open)
 
     split = config.split
     case_set_digest = _case_set_digest(dataset, split)
@@ -1958,8 +1990,8 @@ def run_inference_evaluation(
             try:
                 with store._read_transaction() as connection:
                     store._require_project_row(connection, project_id)
-                    dataset_obj = EvalDatasetManifest.from_dict(dataset)
-                    checked = _read_validated(store, connection, dataset_obj, "test")
+                    EvalDatasetManifest.from_dict(dataset)
+                    checked = _read_validated(store, connection, dataset, "test")
                 _validate_case_set(dataset, "test", checked)
                 cases = checked
             except PersistenceError as exc:
@@ -2057,7 +2089,7 @@ def run_inference_evaluation(
     for arm in config.arms:
         for case, _rubric in cases:
             compilation = compile_prompt(
-                release.snapshot,
+                effective_snapshot,
                 project_id=project_id,
                 release_id=release.release_id,
                 release_version=release.version,
@@ -2096,6 +2128,8 @@ def run_inference_evaluation(
         run_id=run_id,
         compilations=compilations,
     )
+    if ablation is not None:
+        runner._diag(f'experimental_ablation:{ablation.ablation_id}:{ablation.digest_sha256}')
     abort: _RunAbort | None = None
     try:
         for arm in config.arms:

@@ -11,11 +11,26 @@ def _load(connection, project_id, identifier, artifact_type):
     raw=bytes(row['canonical_json'])
     if sha256_bytes(raw)!=row['digest_sha256']: raise PersistenceError('CORRUPT_RECORD','evaluation artifact digest mismatch')
     data=parse_json_object(raw)
-    key={'case_rubric':'rubric_id','test_case_revision':'revision_id','eval_dataset':'dataset_id','experiment_protocol':'protocol_id','evaluation_deviation':'deviation_id','evaluation_generation':'run_id','eval_reclassification':'reclassification_id'}[artifact_type]
+    key={'case_rubric':'rubric_id','test_case_revision':'revision_id','eval_dataset':'dataset_id','experiment_protocol':'protocol_id','evaluation_deviation':'deviation_id','evaluation_generation':'run_id','eval_reclassification':'reclassification_id','failure_attribution':'attribution_id','case_alignment':'alignment_id','pre_split_alignment':'alignment_id','paired_protocol':'paired_protocol_id','paired_test_opening':'opening_id','comparison_run':'comparison_id','ablation_spec':'ablation_id','paired_deviation':'deviation_id','failure_followup':'followup_id'}[artifact_type]
     if canonical_json_bytes(data)!=raw or data.get('record_type')!=artifact_type or data.get('project_id')!=project_id or data.get(key)!=identifier:
         raise PersistenceError('CORRUPT_RECORD','evaluation artifact identity mismatch')
     if artifact_type=='case_rubric': return CaseRubric.from_dict(data)
     if artifact_type=='test_case_revision': return TestCaseRevision.from_dict(data)
+    if artifact_type=='ablation_spec':
+        from .ablation import AblationSpec
+        return AblationSpec.from_dict(data)
+    if artifact_type=='paired_protocol':
+        from .paired_protocol import PairedProtocol
+        return PairedProtocol.from_dict(data).to_dict()
+    if artifact_type=='pre_split_alignment':
+        from .pre_split_alignment import PreSplitAlignment
+        return PreSplitAlignment.from_dict(data)
+    if artifact_type=='case_alignment':
+        from .alignment import CaseAlignment
+        return CaseAlignment.from_dict(data)
+    if artifact_type=='failure_attribution':
+        from .failures import FailureAttribution
+        return FailureAttribution.from_dict(data)
     if artifact_type=='eval_dataset': EvalDatasetManifest(raw)
     return data
 

@@ -6,7 +6,7 @@ from ..governance.review import queue_review
 
 
 def queue_artifact(store, *, project_id, artifact_id, artifact_type, task_id, actor_id, event_id, expected_revision):
-    if artifact_type not in ('eval_case','eval_rubric'): raise ValueError('unsupported evaluation target')
+    if artifact_type not in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec'): raise ValueError('unsupported evaluation target')
     return queue_review(store=store,project_id=project_id,task_id=task_id,target_type=artifact_type,target_id=artifact_id,
                         actor_id=actor_id,event_id=event_id,reason='Revisar artefacto de evaluación',expected_revision=expected_revision)
 
@@ -21,7 +21,7 @@ def review(store, *, project_id, task_id, actor_id, review_id, decision, reason,
         store._validate_expected(connection,row,expected_revision,None)
         policy=store._gov_policy(connection,project_id)
         task,state=store._gov_task(connection,project_id,task_id)
-        if task.target_type not in ('eval_case','eval_rubric') or state['state']!='claimed' or state['assigned_actor']!=actor_id:
+        if task.target_type not in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec') or state['state']!='claimed' or state['assigned_actor']!=actor_id:
             raise PersistenceError('INVALID_TRANSITION','claimed evaluation task required')
         if task.policy_digest!=policy.digest_sha256 or not policy.permits(actor_id,decision,task.target_type):
             raise PersistenceError('GOVERNANCE_DENIED','review permission or policy changed')

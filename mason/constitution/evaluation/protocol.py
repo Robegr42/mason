@@ -77,6 +77,41 @@ def record_deviation(store, *, project_id, protocol_id, actor_id, deviation_id, 
     return data
 
 
+def _check_prior_test_exposures(store, connection, project_id, actor_id, datasets):
+    new_fingerprints=[_load_fingerprint(connection,project_id,dataset['dataset_id'],item) for dataset in datasets for item in dataset['entries'] if item['split']=='test']
+    # Preference test exposures share a security boundary with related eval cases.
+    from ..icai.experiment import _load as load_icai
+    from ..gcai.inputs import _load as load_gcai
+    from ..preferences.models import PreferenceDatasetManifest, PreferenceAnnotation, PreferencePair
+    from ..preferences.service import _load as load_preference, _may_read
+    exposed=set()
+    for item in connection.execute('SELECT experiment_id FROM icai_test_openings WHERE project_id=?',(project_id,)):
+        experiment=load_icai(connection,'icai_experiments',project_id,item['experiment_id'])
+        exposed.add(experiment['dataset_id'])
+    for item in connection.execute('SELECT protocol_id FROM gcai_test_openings WHERE project_id=?',(project_id,)):
+        comparison=load_gcai(connection,project_id,item['protocol_id'],'gcai_comparison_protocol')
+        exposed.add(comparison['dataset_id'])
+    for preference_id in exposed:
+        manifest=load_preference(connection,project_id,PreferenceDatasetManifest,preference_id)
+        for annotation_id,_,_,split,_ in manifest.entries:
+            if split!='test': continue
+            annotation=load_preference(connection,project_id,PreferenceAnnotation,annotation_id)
+            if not _may_read(store,connection,annotation,actor_id,'evaluation'):
+                raise PersistenceError('GOVERNANCE_DENIED','preference exposure cannot be checked')
+            pair=load_preference(connection,project_id,PreferencePair,annotation.pair_id)
+            if any(_fingerprints_related(item,_preference_fingerprint(project_id,pair)) for item in new_fingerprints):
+                raise PersistenceError('SPLIT_ACCESS_DENIED','related preference test was already exposed')
+    openings=connection.execute('SELECT protocol_id,canonical_json,digest_sha256 FROM evaluation_test_openings WHERE project_id=?',(project_id,)).fetchall()
+    for opening in openings:
+        raw=bytes(opening['canonical_json'])
+        if sha256_bytes(raw)!=opening['digest_sha256']: raise PersistenceError('CORRUPT_RECORD','test opening digest mismatch')
+        previous=parse_json_object(raw)
+        old_dataset=_load(connection,project_id,previous['dataset_id'],'eval_dataset')
+        old_fingerprints=[_load_fingerprint(connection,project_id,old_dataset['dataset_id'],item) for item in old_dataset['entries'] if item['split']=='test']
+        if any(_fingerprints_related(a,b) for a in new_fingerprints for b in old_fingerprints):
+            raise PersistenceError('SPLIT_ACCESS_DENIED','test family already exposed; independent test required')
+
+
 def open_test_once(store, *, project_id, dataset_id, dataset_digest, protocol_id, actor_id, expected_revision=None, expected_digest=None, inference_binding=None):
     """Record exposure before returning test content; a failed read stays consumed."""
     with store._transaction() as connection:
@@ -89,41 +124,15 @@ def open_test_once(store, *, project_id, dataset_id, dataset_digest, protocol_id
                 protocol['actor_id']!=actor_id or protocol['policy_digest']!=store._gov_policy(connection,project_id).digest_sha256 or
                 not store._gov_policy(connection,project_id).permits(actor_id,'open_eval_test','eval_protocol')):
             raise PersistenceError('REFERENCE_MISMATCH','frozen protocol or actor differs')
+        paired_rows=connection.execute("SELECT artifact_id FROM evaluation_artifacts WHERE project_id=? AND artifact_type='paired_protocol'",(project_id,)).fetchall()
+        for paired_row in paired_rows:
+            paired=_load(connection,project_id,paired_row['artifact_id'],'paired_protocol')
+            if protocol_id in (paired['left_config']['protocol_id'], paired['right_config']['protocol_id']):
+                raise PersistenceError('SPLIT_ACCESS_DENIED','child protocol is reserved for a paired exposure')
         deviations=connection.execute("SELECT artifact_id FROM evaluation_artifacts WHERE project_id=? AND artifact_type='evaluation_deviation'",(project_id,)).fetchall()
         if any(_load(connection,project_id,item['artifact_id'],'evaluation_deviation')['protocol_id']==protocol_id for item in deviations):
             raise PersistenceError('INVALID_TRANSITION','deviated protocol cannot claim confirmatory test')
-        new_fingerprints=[_load_fingerprint(connection,project_id,dataset_id,item) for item in dataset['entries'] if item['split']=='test']
-        # Preference test exposures share a security boundary with related eval cases.
-        from ..icai.experiment import _load as load_icai
-        from ..gcai.inputs import _load as load_gcai
-        from ..preferences.models import PreferenceDatasetManifest, PreferenceAnnotation, PreferencePair
-        from ..preferences.service import _load as load_preference, _may_read
-        exposed=set()
-        for item in connection.execute('SELECT experiment_id FROM icai_test_openings WHERE project_id=?',(project_id,)):
-            experiment=load_icai(connection,'icai_experiments',project_id,item['experiment_id'])
-            exposed.add(experiment['dataset_id'])
-        for item in connection.execute('SELECT protocol_id FROM gcai_test_openings WHERE project_id=?',(project_id,)):
-            comparison=load_gcai(connection,project_id,item['protocol_id'],'gcai_comparison_protocol')
-            exposed.add(comparison['dataset_id'])
-        for preference_id in exposed:
-            manifest=load_preference(connection,project_id,PreferenceDatasetManifest,preference_id)
-            for annotation_id,_,_,split,_ in manifest.entries:
-                if split!='test': continue
-                annotation=load_preference(connection,project_id,PreferenceAnnotation,annotation_id)
-                if not _may_read(store,connection,annotation,actor_id,'evaluation'):
-                    raise PersistenceError('GOVERNANCE_DENIED','preference exposure cannot be checked')
-                pair=load_preference(connection,project_id,PreferencePair,annotation.pair_id)
-                if any(_fingerprints_related(item,_preference_fingerprint(project_id,pair)) for item in new_fingerprints):
-                    raise PersistenceError('SPLIT_ACCESS_DENIED','related preference test was already exposed')
-        openings=connection.execute('SELECT protocol_id,canonical_json,digest_sha256 FROM evaluation_test_openings WHERE project_id=?',(project_id,)).fetchall()
-        for opening in openings:
-            raw=bytes(opening['canonical_json'])
-            if sha256_bytes(raw)!=opening['digest_sha256']: raise PersistenceError('CORRUPT_RECORD','test opening digest mismatch')
-            previous=parse_json_object(raw)
-            old_dataset=_load(connection,project_id,previous['dataset_id'],'eval_dataset')
-            old_fingerprints=[_load_fingerprint(connection,project_id,old_dataset['dataset_id'],item) for item in old_dataset['entries'] if item['split']=='test']
-            if any(_fingerprints_related(a,b) for a in new_fingerprints for b in old_fingerprints):
-                raise PersistenceError('SPLIT_ACCESS_DENIED','test family already exposed; independent test required')
+        _check_prior_test_exposures(store, connection, project_id, actor_id, (dataset,))
         opening={'record_type':'evaluation_test_opening','schema_version':'1.0','project_id':project_id,
                  'protocol_id':protocol_id,'protocol_digest':canonical_sha256(protocol),'dataset_id':dataset_id,
                  'dataset_digest':dataset_digest,'actor_id':actor_id,'use':'confirmatory'}

@@ -2722,6 +2722,23 @@ class SQLiteStore(GovernanceStoreMixin, JudgmentStoreMixin, InferenceStoreMixin)
         digest = run_digest(record)
         with self._transaction() as connection:
             self._require_project_row(connection, command.project_id)
+            if command.kind == 'inference-evaluation':
+                # Serialize child run creation with paired-protocol reservation.
+                from ..evaluation.repository import _load as load_evaluation
+                paired_rows = connection.execute("SELECT artifact_id FROM evaluation_artifacts WHERE project_id=? AND artifact_type='paired_protocol'", (command.project_id,)).fetchall()
+                for paired_row in paired_rows:
+                    paired = load_evaluation(connection, command.project_id, paired_row['artifact_id'], 'paired_protocol')
+                    if command.config_sha256 not in (canonical_sha256(paired['left_config']), canonical_sha256(paired['right_config'])):
+                        continue
+                    paired_digest = canonical_sha256(paired)
+                    try:
+                        opening = load_evaluation(connection, command.project_id, 'paired-open-' + paired_digest[:32], 'paired_test_opening')
+                    except PersistenceError as exc:
+                        if exc.code == PersistenceErrorCode.ENTITY_NOT_FOUND.value:
+                            raise PersistenceError(PersistenceErrorCode.SPLIT_ACCESS_DENIED, 'paired gate must open before child run creation') from exc
+                        raise
+                    if opening['paired_protocol_digest'] != paired_digest or command.run_id not in opening['child_run_ids']:
+                        raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, 'child run differs from paired opening')
             if self._run_row(connection, command.project_id, command.run_id) is not None:
                 raise PersistenceError(
                     PersistenceErrorCode.RUN_ALREADY_EXISTS,

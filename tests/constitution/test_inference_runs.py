@@ -23,7 +23,18 @@ class InferenceTests(JudgeFixture):
         result = subprocess.run([sys.executable, '-c', 'import mason.constitution.inference.compiler'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def setup_run(self, split='dev'):
+    def setup_run(self, split='dev', enable_failure=False):
+        if enable_failure:
+            with self.store._read_transaction() as connection:
+                policy = self.store._gov_policy(connection, PROJECT_ID)
+            policy = replace(policy, version='1.2', permissions=policy.permissions + (
+                ('submit_evaluation', 'failure_attribution', ('contributor',)),
+                ('approve', 'failure_attribution', ('reviewer',)),
+                ('reject', 'failure_attribution', ('reviewer',)),
+                ('submit_evaluation', 'case_alignment', ('contributor',)),
+                ('approve', 'case_alignment', ('reviewer',)),
+                ('reject', 'case_alignment', ('reviewer',)),))
+            self.store.configure_governance(policy, actor_id='admin', event_id='policy-failures', expected_revision=self.rev())
         self.prepare()
         target = FakeTargetModel(default_reply=FakeTargetReply(text=RESPONSE_TEXT))
         judge = FakeProvider(default_reply=fake_reply(judgment_payload()))
@@ -65,6 +76,90 @@ class InferenceTests(JudgeFixture):
         self.assertEqual(root.status.value, 'completed')
         self.assertEqual(root.outputs[0].digest_sha256, run.digest_sha256)
         self.assertEqual(self.store._ensure_open().execute('select count(*) from evaluation_test_openings').fetchone()[0], 0)
+
+    def test_dev_tracking_verifies_lineage_and_authorization(self):
+        from mason.constitution.evaluation.tracking import compare_dev_arms
+        from mason.constitution.persistence import PersistenceError
+        config, target, judge, counter = self.setup_run()
+        run = run_inference_evaluation(self.store, PROJECT_ID, config, target_model=target, judge_provider=judge, token_counter=counter)
+        options = dict(project_id=PROJECT_ID, run_id=run.run_id, run_digest=run.digest_sha256,
+                       before_arm='baseline', after_arm='full', actor_id='author')
+        report = compare_dev_arms(self.store, **options)
+        self.assertEqual(report['classification'], 'exploratory_dev')
+        self.assertGreater(report['decided_pairs'], 0)
+        with self.assertRaises(PersistenceError):
+            compare_dev_arms(self.store, **{**options, 'run_digest':'f'*64})
+        with self.assertRaises(PersistenceError):
+            compare_dev_arms(self.store, **{**options, 'actor_id':'unauthorized'})
+        reference = next(ref for ref in run.judgment_refs if ref['arm'] == 'baseline')
+        original = self.store.get_principle_judgment
+        judgment = original(PROJECT_ID, reference['judgment_id'])
+        for field, value in (('split', 'test'), ('release_digest', 'f'*64),
+                             ('dataset_digest', 'e'*64), ('case_revision_id', 'other'),
+                             ('case_digest', 'd'*64)):
+            class AlteredJudgment:
+                def __getattr__(self, name):
+                    return value if name == field else getattr(judgment, name)
+            altered = AlteredJudgment()
+            def get_judgment(project_id, identifier):
+                return altered if identifier == judgment.judgment_id else original(project_id, identifier)
+            with self.subTest(field=field), patch.object(self.store, 'get_principle_judgment', side_effect=get_judgment):
+                with self.assertRaises(PersistenceError):
+                    compare_dev_arms(self.store, **options)
+
+    def test_failure_hypothesis_requires_evidence_and_independent_review(self):
+        from mason.constitution.evaluation.failures import FailureAttribution, register_failure, get_failure, list_failures
+        from mason.constitution.evaluation.review import queue_artifact, review
+        from mason.constitution.persistence import PersistenceError
+        config, target, judge, counter = self.setup_run(enable_failure=True)
+        run = run_inference_evaluation(self.store, PROJECT_ID, config, target_model=target, judge_provider=judge, token_counter=counter)
+        ref = run.judgment_refs[0]
+        item = FailureAttribution(project_id=PROJECT_ID, attribution_id='failure-1', author_id='author',
+            run_id=run.run_id, run_digest=run.digest_sha256, judgment_id=ref['judgment_id'],
+            judgment_digest=ref['digest_sha256'], category='judge', observation='Posible discrepancia observada',
+            uncertainty='high', proposed_action='Revisar la rúbrica')
+        with self.assertRaises(PersistenceError):
+            register_failure(self.store, replace(item, judgment_digest='f'*64), expected_revision=self.rev())
+        with self.assertRaises(PersistenceError):
+            register_failure(self.store, replace(item, author_id='unauthorized'), expected_revision=self.rev())
+        with self.assertRaises(PersistenceError):
+            register_failure(self.store, item, expected_revision=self.rev() - 1)
+        register_failure(self.store, item, expected_revision=self.rev())
+        with self.assertRaises(PersistenceError):
+            register_failure(self.store, item, expected_revision=self.rev())
+        self.assertEqual(get_failure(self.store, project_id=PROJECT_ID, attribution_id='failure-1', actor_id='author'), item)
+        queue_artifact(self.store, project_id=PROJECT_ID, artifact_id='failure-1', artifact_type='failure_attribution',
+                       task_id='failure-task', actor_id='author', event_id='failure-queue', expected_revision=self.rev())
+        with self.assertRaises(PersistenceError):
+            self.store.transition_review_task(PROJECT_ID, 'failure-task', actor_id='author', event_id='self-claim',
+                                              action='claim', reason='revisión', expected_revision=self.rev())
+        self.store.transition_review_task(PROJECT_ID, 'failure-task', actor_id='reviewer', event_id='failure-claim',
+                                          action='claim', reason='revisión', expected_revision=self.rev())
+        decision = review(self.store, project_id=PROJECT_ID, task_id='failure-task', actor_id='reviewer',
+                          review_id='failure-review', decision='approve', reason='hipótesis revisada', expected_revision=self.rev())
+        self.assertEqual(decision['target_digest'], item.digest_sha256)
+        self.assertEqual(list_failures(self.store,project_id=PROJECT_ID,actor_id='author',run_id=run.run_id,review_status='approve'),((item,'approve'),))
+
+    def test_alignment_rejects_same_release_and_test_split(self):
+        from mason.constitution.evaluation.alignment import CaseAlignment, register_alignment
+        from mason.constitution.persistence import PersistenceError
+        self.setup_run(enable_failure=True)
+        dev = [case for case in self.cases if self.entries[case.revision_id]['split'] == 'dev']
+        test = next(case for case in self.cases if self.entries[case.revision_id]['split'] == 'test')
+        def alignment(right):
+            return CaseAlignment(project_id=PROJECT_ID, alignment_id='align-1', author_id='author',
+                left_dataset_id='dataset', left_dataset_digest=self.dataset_digest,
+                left_case_id=dev[0].revision_id, left_case_digest=dev[0].digest_sha256,
+                left_rubric_digest=dev[0].rubric_digest, right_dataset_id='dataset', right_dataset_digest=self.dataset_digest,
+                right_case_id=right.revision_id, right_case_digest=right.digest_sha256,
+                right_rubric_digest=right.rubric_digest, rationale='Criterios comparables')
+        self.assertEqual(CaseAlignment.from_dict(alignment(dev[1]).to_dict()), alignment(dev[1]))
+        with self.assertRaises(PersistenceError) as same_release:
+            register_alignment(self.store, alignment(dev[1]), expected_revision=self.rev())
+        self.assertEqual(same_release.exception.code, 'REFERENCE_MISMATCH')
+        with self.assertRaises(PersistenceError) as test_split:
+            register_alignment(self.store, alignment(test), expected_revision=self.rev())
+        self.assertEqual(test_split.exception.code, 'SPLIT_ACCESS_DENIED')
 
     def test_budget_rejects_without_truncation(self):
         config, _, _, counter = self.setup_run()

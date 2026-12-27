@@ -72,6 +72,30 @@ class GovernanceStoreMixin:
 
     def _gov_target(self, connection, project_id, target_type, target_id):
         from ..persistence.sqlite import _SPECS_BY_APPEND_ATTR
+        if target_type == 'ablation_spec':
+            from ..evaluation.repository import _load
+            from ..evaluation.ablation import validate_ablation
+            value = _load(connection, project_id, target_id, 'ablation_spec')
+            validate_ablation(self, connection, value)
+            return value, value.digest_sha256, None
+        if target_type == 'pre_split_alignment':
+            from ..evaluation.repository import _load
+            from ..evaluation.pre_split_alignment import validate_pre_split_alignment
+            value = _load(connection, project_id, target_id, 'pre_split_alignment')
+            validate_pre_split_alignment(self, connection, value)
+            return value, value.digest_sha256, None
+        if target_type == 'case_alignment':
+            from ..evaluation.repository import _load
+            from ..evaluation.alignment import validate_alignment
+            value = _load(connection, project_id, target_id, 'case_alignment')
+            validate_alignment(self, connection, value)
+            return value, value.digest_sha256, None
+        if target_type == 'failure_attribution':
+            from ..evaluation.repository import _load
+            from ..evaluation.failures import validate_attribution
+            value = _load(connection, project_id, target_id, 'failure_attribution')
+            validate_attribution(self, connection, value)
+            return value, value.digest_sha256, None
         if target_type in ('eval_case','eval_rubric'):
             from ..evaluation.repository import _load, validate_current
             kind='test_case_revision' if target_type=='eval_case' else 'case_rubric'
@@ -696,7 +720,7 @@ class GovernanceStoreMixin:
     def _gov_target_authors(self, connection, task):
         from .artifacts import EditorialTransformation, StatementInput, CaseDecision
         authors=set()
-        if task.target_type in ('eval_case','eval_rubric'):
+        if task.target_type in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec'):
             target,_,_=self._gov_target(connection,task.project_id,task.target_type,task.target_id)
             authors.add(target.author_id)
         if task.target_type == 'case':
