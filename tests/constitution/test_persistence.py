@@ -588,7 +588,7 @@ class IsolationTests(PersistenceTestCase):
 
 
 class MigrationAndCorruptionTests(PersistenceTestCase):
-    def test_v17_migrates_to_v18_without_rewriting_data(self) -> None:
+    def test_v17_migrates_to_v19_without_rewriting_data(self) -> None:
         store = self.open_store(clock=SequenceClock())
         store.create_project(make_project())
         before = store.get_state(PROJECT_ID)
@@ -596,7 +596,8 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         raw = sqlite3.connect(self.db_path)
         try:
             raw.execute("DROP TABLE formalization_results")
-            raw.execute("DELETE FROM store_meta WHERE key IN ('migration:18:name','migration:18:applied_at')")
+            raw.execute("DROP TABLE module_artifacts")
+            raw.execute("DELETE FROM store_meta WHERE key IN ('migration:18:name','migration:18:applied_at','migration:19:name','migration:19:applied_at')")
             raw.execute("UPDATE store_meta SET value='17' WHERE key='physical_schema_version'")
             raw.commit()
         finally:
@@ -605,6 +606,26 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             store = self.open_store(clock=SequenceClock())
             self.assertEqual(store.get_state(PROJECT_ID), before)
             self.assertEqual(store._ensure_open().execute('SELECT COUNT(*) FROM formalization_results').fetchone()[0], 0)
+            self.assertEqual(store._ensure_open().execute('SELECT COUNT(*) FROM module_artifacts').fetchone()[0], 0)
+            store.close()
+
+    def test_v18_migrates_to_v19_without_rewriting_data(self) -> None:
+        store = self.open_store(clock=SequenceClock())
+        store.create_project(make_project())
+        before = store.get_state(PROJECT_ID)
+        store.close()
+        raw = sqlite3.connect(self.db_path)
+        try:
+            raw.execute("DROP TABLE module_artifacts")
+            raw.execute("DELETE FROM store_meta WHERE key IN ('migration:19:name','migration:19:applied_at')")
+            raw.execute("UPDATE store_meta SET value='18' WHERE key='physical_schema_version'")
+            raw.commit()
+        finally:
+            raw.close()
+        for _ in range(2):
+            store = self.open_store(clock=SequenceClock())
+            self.assertEqual(store.get_state(PROJECT_ID), before)
+            self.assertEqual(store._ensure_open().execute('SELECT COUNT(*) FROM module_artifacts').fetchone()[0], 0)
             store.close()
 
     def test_migrations_are_idempotent_across_reopens(self) -> None:
@@ -631,7 +652,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             meta = dict(raw.execute("SELECT key, value FROM store_meta").fetchall())
         finally:
             raw.close()
-        self.assertEqual(meta["physical_schema_version"], "18")
+        self.assertEqual(meta["physical_schema_version"], "19")
         self.assertEqual(
             meta["migration:1:name"],
             "initial_constitution_repository_and_runs",
@@ -689,6 +710,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute(
                 "UPDATE store_meta SET value = '1' WHERE key = 'physical_schema_version'"
             )
@@ -731,7 +753,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         self.assertIn("evidence_assessments", tables)
         self.assertIn("gap_suggestions", tables)
         self.assertIn("normalization_runs", tables)
-        self.assertEqual(meta["physical_schema_version"], "18")
+        self.assertEqual(meta["physical_schema_version"], "19")
         self.assertEqual(
             meta["migration:2:name"], "evidence_assessments_and_gap_suggestions"
         )
@@ -779,6 +801,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute(
                 "UPDATE store_meta SET value = '2' WHERE key = 'physical_schema_version'"
             )
@@ -825,6 +848,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '3' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -866,6 +890,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '4' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -902,6 +927,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '5' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -938,6 +964,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '6' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -973,6 +1000,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '7' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -1005,6 +1033,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '8' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -1035,6 +1064,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '9' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -1063,6 +1093,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '10' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -1089,6 +1120,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '11' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:
@@ -1113,6 +1145,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             for table in ("inference_test_bindings", "eval_runs", "reflect_steps", "inference_target_calls", "prompt_compilations", "inference_configs"):
                 raw.execute(f"DROP TABLE {table}")
             raw.execute("DROP TABLE formalization_results")
+            raw.execute("DROP TABLE IF EXISTS module_artifacts")
             raw.execute("UPDATE store_meta SET value = '12' WHERE key = 'physical_schema_version'")
             raw.commit()
         finally:

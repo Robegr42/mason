@@ -176,6 +176,35 @@ def ratify(store, project_id: str, draft_id: str, *, actor_id: str, event_id: st
                     'sources': sorted(sources, key=lambda x: (x['source_id'], x['source_revision'])),
                     'cases': sorted(cases, key=lambda x: x['case_id']),
                     'behavioral_evaluation': 'not_run'}
+        link = store._module_draft_link(connection, project_id, draft_id)
+        if link is not None:
+            if (link.project_id != project_id or link.draft_id != draft_id
+                    or link.draft_content_sha256 != report.draft_content_sha256
+                    or link.governance_policy_sha256 != policy.digest_sha256):
+                _deny('module composition draft link is stale or corrupt', 'STALE_VALIDATION')
+            from ..modules.models import CompositionView
+            view = store._module_get_connection(connection, project_id, 'composition_view', link.view_id)
+            if (not isinstance(view, CompositionView)
+                    or canonical_sha256(view.to_dict()) != link.view_digest_sha256
+                    or view.status.value == 'blocked'):
+                _deny('module composition view changed before ratification', 'STALE_VALIDATION')
+            snapshot['module_lineage'] = {
+                'view_id': link.view_id,
+                'view_digest_sha256': link.view_digest_sha256,
+                'policy_id': link.policy_id,
+                'policy_digest_sha256': link.policy_digest_sha256,
+                'review_decision_ids': list(link.review_decision_ids),
+                'modules': [
+                    {'module_id': item[0], 'version': item[1], 'manifest_id': item[2],
+                     'kind': item[3], 'manifest_digest_sha256': item[4]}
+                    for item in link.module_refs
+                ],
+                'source_releases': [
+                    {'module_id': item[0], 'manifest_id': item[1], 'release_id': item[2],
+                     'release_digest_sha256': item[3]}
+                    for item in link.source_release_refs
+                ],
+            }
         roles = next(roles for action, target, roles in policy.permissions if action == 'ratify' and target == 'draft')
         role = sorted(set(roles).intersection(policy.roles_for(actor_id)))[0]
         record = RatificationRecord(record_id=event_id, project_id=project_id, draft_id=draft_id,

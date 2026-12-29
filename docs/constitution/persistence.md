@@ -182,3 +182,8 @@ La migración física `0013` añade artefactos y revisiones de evaluación, adem
 ## Juicios, calibración y reportes CAI-18
 
 La migración física `0014` añade `judgment_runs`, `principle_judgments`, `ab_comparisons`, `human_calibration_labels` y `judgment_reports`, todas con JSON canónico, digest SHA-256, clave por `project_id` y CAS. `append_judgment_result` confirma el manifiesto del run y el artefacto en una única transacción, de modo que una salida duplicada o inválida no deja un manifiesto de juicio huérfano en `judgment_runs`. Las filas nuevas se incorporan al digest de estado solo cuando existen; los almacenes sin juicios conservan su digest previo. La lectura por proyecto y la validación de referencias son responsabilidad del servicio de evaluación; los detalles de permisos, separación de splits, proveedor local opt-in, métricas y calibración están en [juicios](judging.md).
+
+
+## Migración 0019 (CAI-24)
+
+`0019` añade `module_artifacts(project_id, artifact_type, artifact_id, subject_id, sequence, canonical_json, digest_sha256)` con índices por tipo y asunto para manifiestos de módulo, políticas/reglas/vistas de composición, enlaces de borrador, variantes idiomáticas, protocolos y reportes de evaluación. Es append-only, usa CAS del proyecto y participa en el digest de estado solo cuando hay filas. La guardia de `apply_migrations` falla cerrada (`CORRUPT_STORE`) si una base con versión física registrada carece del nombre de una migración intermedia ya presente en el código; esto evita saltos silenciosos al integrar `0017` (CAI-21) y `0018` (CAI-23) antes de `0019`. Ver `docs/constitution/modules.md`.

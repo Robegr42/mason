@@ -12,6 +12,8 @@ from .models import GovernancePolicy, ReviewTask
 
 _TARGETS = {'candidate': 'candidates', 'principle_revision': 'revisions', 'relation': 'relations',
             'conflict': 'conflicts', 'draft': 'drafts'}
+_MODULE_TARGETS = frozenset({'module_manifest', 'composition_policy', 'composition_rule',
+                             'composition_view', 'language_variant'})
 
 
 def _error(message, code='GOVERNANCE_DENIED'):
@@ -91,6 +93,8 @@ class GovernanceStoreMixin:
             value = load(connection, project_id, target_id)
             validate_current(self, connection, value)
             return value, value.digest_sha256, None
+        if target_type in _MODULE_TARGETS:
+            return self._module_target(connection, project_id, target_type, target_id)
         if target_type == 'ablation_spec':
             from ..evaluation.repository import _load
             from ..evaluation.ablation import validate_ablation
@@ -243,7 +247,7 @@ class GovernanceStoreMixin:
             _, digest, _ = self._gov_target(connection,project_id,task.target_type,task.target_id)
             if digest != task.target_digest: _error('task target changed','STALE_REVISION')
             roles=set(policy.roles_for(actor_id))
-            review_actions={'approve','reject','confirm_conflict','open_conflict','dismiss_conflict','resolve_conflict','activate_relation','validate_draft','assign_authority','answer_inquiry'}
+            review_actions={'approve','reject','confirm_conflict','open_conflict','dismiss_conflict','resolve_conflict','activate_relation','validate_draft','assign_authority','answer_inquiry','authorize_composition'}
             if not any(t == task.target_type and a in review_actions and roles.intersection(allowed) for a,t,allowed in policy.permissions): _error('actor cannot review this target')
             if policy.separate_author and (actor_id == task.created_by or actor_id in self._gov_target_authors(connection,task)):
                 _error('known author or task creator cannot review own work')
@@ -380,7 +384,8 @@ class GovernanceStoreMixin:
             action_map = {'approve':DecisionAction.APPROVE,'reject':DecisionAction.REJECT,
                           'resolve_conflict':DecisionAction.RESOLVE_CONFLICT,'confirm_conflict':DecisionAction.MODIFY,
                           'open_conflict':DecisionAction.MODIFY,'dismiss_conflict':DecisionAction.REJECT,
-                          'activate_relation':DecisionAction.APPROVE,'assign_authority':DecisionAction.ASSIGN_AUTHORITY,'validate_draft':DecisionAction.VALIDATE_DRAFT}
+                          'activate_relation':DecisionAction.APPROVE,'assign_authority':DecisionAction.ASSIGN_AUTHORITY,'validate_draft':DecisionAction.VALIDATE_DRAFT,
+                          'authorize_composition':DecisionAction.AUTHORIZE_COMPOSITION}
             if action not in action_map: _error('unsupported review action')
             validated_report = None
             target_id = task.target_id
@@ -401,7 +406,11 @@ class GovernanceStoreMixin:
                 expected_revision_id=target_id if task.target_type == 'principle_revision' else None,
                 parent_event_id=parent_decision_id,
                 policy_ref=PolicyReference(policy_id=policy.policy_id,version=policy.version,digest_sha256=policy.digest_sha256))
-            if task.target_type in ('normalization_suggestion', 'case', 'task') and action in ('approve','reject'):
+            if task.target_type in _MODULE_TARGETS and action in ('approve', 'reject', 'authorize_composition'):
+                if action == 'authorize_composition' and task.target_type != 'composition_view':
+                    _error('composition authority only applies to composition_view')
+                new = None
+            elif task.target_type in ('normalization_suggestion', 'case', 'task') and action in ('approve','reject'):
                 new = None
             elif task.target_type == 'candidate' and action in ('approve','reject'):
                 new = replace(target,status=CandidateStatus.APPROVED if action == 'approve' else CandidateStatus.REJECTED)
@@ -451,6 +460,9 @@ class GovernanceStoreMixin:
             self._gov_validate_snapshot(connection,project_id,project_row)
             connection.execute('UPDATE governance_tasks SET state=? WHERE project_id=? AND task_id=?',('decided',project_id,task_id))
             details = {'action':action,'target_digest':digest,'policy_digest':policy.digest_sha256,'decision_id':event_id}
+            if task.target_type in _MODULE_TARGETS:
+                details['module_target_type'] = task.target_type
+                details['module_target_id'] = task.target_id
             if validated_report is not None:
                 details['intrinsic_report_id'] = validated_report.report_id
                 details['intrinsic_report_sha256'] = canonical_sha256(validated_report.to_dict())
@@ -739,9 +751,10 @@ class GovernanceStoreMixin:
     def _gov_target_authors(self, connection, task):
         from .artifacts import EditorialTransformation, StatementInput, CaseDecision
         authors=set()
-        if task.target_type in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec','training_candidate','training_dataset','formalization','graph_selection'):
+        if task.target_type in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec','training_candidate','training_dataset','formalization','graph_selection') or task.target_type in _MODULE_TARGETS:
             target,_,_=self._gov_target(connection,task.project_id,task.target_type,task.target_id)
-            authors.add(target.author_id)
+            if getattr(target, 'author_id', None):
+                authors.add(target.author_id)
             if task.target_type == 'training_candidate':
                 from ..preferences.models import PreferenceAnnotation
                 from ..preferences.service import _load
@@ -836,6 +849,7 @@ class GovernanceStoreMixin:
         revisions=[]
         candidates=[]
         span_ids=set()
+        if target_type in _MODULE_TARGETS: return ()
         if target_type == 'task': return target.evidence_refs
         if target_type == 'active_inquiry':
             if target.target_type in ('candidate','conflict'):

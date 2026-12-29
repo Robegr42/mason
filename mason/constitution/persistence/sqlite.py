@@ -43,6 +43,7 @@ from ..conflicts.models import ConflictRun, WitnessRecord
 from ..synthesis.models import DraftComposition, IntrinsicValidationReport
 from ..governance.store import GovernanceStoreMixin
 from .judgments import JudgmentStoreMixin
+from .modules import ModuleStoreMixin
 from .inference import InferenceStoreMixin
 from ..core.validation import (
     ConstitutionSnapshot,
@@ -280,7 +281,7 @@ class _PlannedWrite:
     sequence: int
 
 
-class SQLiteStore(GovernanceStoreMixin, JudgmentStoreMixin, InferenceStoreMixin):
+class SQLiteStore(GovernanceStoreMixin, JudgmentStoreMixin, InferenceStoreMixin, ModuleStoreMixin):
     """Repositorio y RunStore locales respaldados por un archivo SQLite."""
 
     def __init__(
@@ -726,6 +727,15 @@ class SQLiteStore(GovernanceStoreMixin, JudgmentStoreMixin, InferenceStoreMixin)
                 formalization[table] = [dict(row) for row in rows]
         if formalization:
             sections["formalization"] = formalization
+        modules = {}
+        module_rows = connection.execute(
+            "SELECT artifact_type, artifact_id, digest_sha256 FROM module_artifacts WHERE project_id=? ORDER BY artifact_type, artifact_id",
+            (project_id,),
+        ).fetchall()
+        if module_rows:
+            modules["module_artifacts"] = [dict(row) for row in module_rows]
+        if modules:
+            sections["modules"] = modules
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],

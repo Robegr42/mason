@@ -155,6 +155,11 @@ class DecisionTargetType(str, Enum):
     NORMALIZATION_SUGGESTION = "normalization_suggestion"
     CASE = "case"
     TASK = "task"
+    MODULE_MANIFEST = "module_manifest"
+    COMPOSITION_POLICY = "composition_policy"
+    COMPOSITION_RULE = "composition_rule"
+    COMPOSITION_VIEW = "composition_view"
+    LANGUAGE_VARIANT = "language_variant"
 
 
 class DecisionAction(str, Enum):
@@ -168,6 +173,7 @@ class DecisionAction(str, Enum):
     ASSIGN_AUTHORITY = "assign_authority"
     RESOLVE_CONFLICT = "resolve_conflict"
     VALIDATE_DRAFT = "validate_draft"
+    AUTHORIZE_COMPOSITION = "authorize_composition"
 
 
 class DraftStatus(str, Enum):

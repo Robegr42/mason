@@ -57,4 +57,4 @@ El IR guarda lenguaje natural, ámbito, condiciones, excepciones y relaciones; C
 **Verificación de implementación:** antes de renumerar, suite offline Python 3.13 con `ResourceWarning` como error: 392 pruebas aprobadas; tras renumerar, 29 pruebas focalizadas aprobadas juntas, incluida la prueba adicional del enlace entre formalizaciones y testigo CAI-09. No se repitió la suite completa tras la renumeración. Los resultados sintéticos verifican contratos, no eficacia ni fidelidad semántica real.
 
 
-**Integración pendiente:** CAI-21 reserva `0017`; CAI-23 usa `0018`. Este worktree salta de `0016` a `0018` y sus bases son solo de prueba. Incorporar CAI-21 y verificar 16→17→18 antes de integrar; la compatibilidad conjunta no está probada.
+**Integración:** CAI-21 ocupa `0017` y CAI-23 ocupa `0018` en `main`. El migrador registra ambas en orden. Las bases creadas por el worktree aislado que omitió `0017` requieren reparación explícita y son rechazadas por la guardia de historia.

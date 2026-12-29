@@ -10,7 +10,7 @@ from typing import Mapping
 from ..core.models import ContentType
 from ..core.fields import require_id
 from .errors import InferenceError, InferenceErrorCode
-from .models import OmittedRevision, PromptSelectionPolicy, SelectedRelation
+from .models import OmittedRevision, PromptProjection, PromptSelectionPolicy, SelectedRelation
 
 NORMATIVE_CONTENT_TYPES = frozenset(
     item.value for item in ContentType if item.value not in ("example", "context")
@@ -43,6 +43,7 @@ class ReleaseEntry:
     conditions: tuple[str, ...]
     exceptions: tuple[str, ...]
     order_index: int
+    module_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +118,7 @@ def _token_set(text: str) -> frozenset[str]:
     return frozenset(token.casefold() for token in _TOKEN_RE.findall(text))
 
 
-def _extract_entries(snapshot: Mapping[str, object]) -> tuple[tuple[ReleaseEntry, ...], tuple[tuple[str, str | None, str | None, str, dict[str, object] | None], ...]]:
+def _extract_entries(snapshot: Mapping[str, object], projection: PromptProjection | None = None) -> tuple[tuple[ReleaseEntry, ...], tuple[tuple[str, str | None, str | None, str, dict[str, object] | None], ...]]:
     composition = snapshot.get("composition")
     if type(composition) is not dict:
         raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "release snapshot lacks composition")
@@ -128,6 +129,7 @@ def _extract_entries(snapshot: Mapping[str, object]) -> tuple[tuple[ReleaseEntry
     others: list[tuple[str, str | None, str | None, str, dict[str, object] | None]] = []
     order = 0
     seen_revisions: set[str] = set()
+    overrides = {item[0]: item for item in (projection.text_overrides if projection is not None else ())}
     for section in sections:
         if type(section) is not dict or type(section.get("entries")) is not list:
             raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "invalid composition section")
@@ -155,6 +157,13 @@ def _extract_entries(snapshot: Mapping[str, object]) -> tuple[tuple[ReleaseEntry
                 if isinstance(exc, InferenceError):
                     raise
                 raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "invalid composition entry fields") from exc
+            module_id = entry.get("module_id")
+            if projection is not None and projection.module_ids is not None:
+                if module_id not in projection.module_ids:
+                    order += 1
+                    continue
+            if module_id is not None and type(module_id) is not str:
+                raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "composition entry module_id must be text")
             if basis != "approved_revision":
                 others.append((entry_id, revision_id if isinstance(revision_id, str) else None, principle_id if isinstance(principle_id, str) else None, f"non_normative_basis_{basis}"[:128], scope))
                 order += 1
@@ -171,6 +180,10 @@ def _extract_entries(snapshot: Mapping[str, object]) -> tuple[tuple[ReleaseEntry
             if revision_id in seen_revisions:
                 raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "duplicate approved revision in composition")
             seen_revisions.add(revision_id)
+            if revision_id in overrides:
+                _ov_revision, _ov_language, _ov_text, _ov_variant = overrides[revision_id]
+                text = _ov_text
+                language = _ov_language
             approved.append(
                 ReleaseEntry(
                     entry_id=entry_id,
@@ -185,6 +198,7 @@ def _extract_entries(snapshot: Mapping[str, object]) -> tuple[tuple[ReleaseEntry
                     conditions=tuple(str(item) for item in conditions),
                     exceptions=tuple(str(item) for item in exceptions),
                     order_index=order,
+                    module_id=module_id if type(module_id) is str else None,
                 )
             )
             order += 1
@@ -236,10 +250,13 @@ def select_prompt_revisions(
     *,
     arm: str,
     query_text: str = "",
+    projection: PromptProjection | None = None,
 ) -> SelectionResult:
     if arm not in ("full", "retrieved"):
         raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "only full and retrieved arms compile a release")
-    entries, others = _extract_entries(snapshot)
+    if projection is not None and not isinstance(projection, PromptProjection):
+        raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "projection must be PromptProjection")
+    entries, others = _extract_entries(snapshot, projection)
     by_revision = {entry.revision_id: entry for entry in entries}
     entry_order = {entry.entry_id: entry.order_index for entry in entries}
     diagnostics: list[str] = []
@@ -279,6 +296,9 @@ def select_prompt_revisions(
             if item not in by_revision
         ]
         if missing:
+            if projection is not None and projection.module_ids is not None:
+                diagnose(f"relation_outside_module_projection:{relation.relation_id}")
+                continue
             if relation.kind == "exception_to":
                 raise InferenceError(
                     InferenceErrorCode.OMITTED_EXCEPTION,
@@ -514,6 +534,9 @@ def select_prompt_revisions(
                 reason=reason[:128],
             )
         )
+    if projection is not None:
+        for item in projection.diagnostics:
+            diagnose(item)
     return SelectionResult(
         selected=tuple(selected),
         relations=tuple(unique_relations),

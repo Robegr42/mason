@@ -37,3 +37,6 @@ La suite de CAI-10 pasó 177 pruebas descubiertas con Python 3.13 y `ResourceWar
 Las rondas de CAI-16 crean tareas `active_inquiry` en esta cola. La política debe conceder explícitamente `answer_inquiry`; una respuesta, negativa o cancelación no aprueba contenido normativo. Ver [aprendizaje activo](active-learning.md).
 
 CAI-17 incorpora objetivos `eval_case` y `eval_rubric` a la cola y permisos explícitos de creación, lectura, protocolo y exportación. Las aprobaciones son humanas, por digest, y una edición deja histórica la revisión anterior. Ver [casos de evaluación](evaluation-cases.md).
+
+
+CAI-24 amplía los objetivos de la cola CAI-10 con `module_manifest`, `composition_policy`, `composition_rule`, `composition_view` y `language_variant`, y acciones de registro, composición, autorización y evaluación de módulos. Las decisiones humanas de composición y variantes se verifican por digest exacto y política vigente; ver `docs/constitution/modules.md`.

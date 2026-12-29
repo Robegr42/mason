@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..errors import PersistenceError, PersistenceErrorCode
-from . import m0001_initial, m0002_assessments_gaps, m0003_normalization, m0004_conflicts, m0005_witnesses, m0006_governance, m0007_synthesis, m0008_releases, m0009_preferences, m0010_icai, m0011_gcai, m0012_active_learning, m0013_evaluation, m0014_judgments, m0015_inference, m0016_comparisons, m0017_training_data, m0018_formalization
+from . import m0001_initial, m0002_assessments_gaps, m0003_normalization, m0004_conflicts, m0005_witnesses, m0006_governance, m0007_synthesis, m0008_releases, m0009_preferences, m0010_icai, m0011_gcai, m0012_active_learning, m0013_evaluation, m0014_judgments, m0015_inference, m0016_comparisons, m0017_training_data, m0018_formalization, m0019_modules
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -48,6 +48,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=m0016_comparisons.VERSION, name=m0016_comparisons.NAME, statements=m0016_comparisons.STATEMENTS),
     Migration(version=m0017_training_data.VERSION, name=m0017_training_data.NAME, statements=m0017_training_data.STATEMENTS),
     Migration(version=m0018_formalization.VERSION, name=m0018_formalization.NAME, statements=m0018_formalization.STATEMENTS),
+    Migration(version=m0019_modules.VERSION, name=m0019_modules.NAME, statements=m0019_modules.STATEMENTS),
 )
 
 CURRENT_PHYSICAL_SCHEMA_VERSION = max(item.version for item in MIGRATIONS)
@@ -120,6 +121,26 @@ def apply_migrations(
                     f"supported version {CURRENT_PHYSICAL_SCHEMA_VERSION}"
                 ),
             )
+
+        # If a branch was merged with intermediate migrations (for example
+        # CAI-21/CAI-23 allocating 0017/0018 before CAI-24's 0019), a store
+        # created on the branch-only schema at 19 would silently skip those
+        # migrations.  Fail closed instead of accepting an ambiguous history.
+        for migration in MIGRATIONS:
+            if migration.version <= current_version:
+                recorded = connection.execute(
+                    "SELECT value FROM store_meta WHERE key = ?",
+                    (f"migration:{migration.version}:name",),
+                ).fetchone()
+                if recorded is None or recorded[0] != migration.name:
+                    raise PersistenceError(
+                        PersistenceErrorCode.CORRUPT_STORE,
+                        (
+                            f"store physical schema version {current_version} lacks "
+                            f"consistent migration {migration.version} ({migration.name}); "
+                            "migration order is ambiguous and requires an explicit migration plan"
+                        ),
+                    )
 
         for migration in MIGRATIONS:
             if migration.version <= current_version:
