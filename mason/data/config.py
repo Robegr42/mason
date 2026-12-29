@@ -327,6 +327,7 @@ class PdfExtractionConfig:
     fallback_backends: tuple[str, ...] = ()
     compare_pages: bool = False
     max_fallback_pages: int = 25
+    character_diagnostics: bool = False
 
     def __post_init__(self) -> None:
         if (type(self.fallback_backends) is not tuple
@@ -334,6 +335,7 @@ class PdfExtractionConfig:
                 or any(name not in ("pypdfium2", "pdfminer.six")
                        for name in self.fallback_backends)
                 or type(self.compare_pages) is not bool
+                or type(self.character_diagnostics) is not bool
                 or (self.compare_pages and not self.fallback_backends)):
             _error("CONFIG_INVALID", "invalid PDF fallback settings", "pdf")
         if type(self.max_fallback_pages) is not int or self.max_fallback_pages < 1:
@@ -537,6 +539,8 @@ class PipelineConfig:
                 extraction["pdf"]["fallback_backends"] = list(pp.fallback_backends)
                 extraction["pdf"]["compare_pages"] = pp.compare_pages
                 extraction["pdf"]["max_fallback_pages"] = pp.max_fallback_pages
+            if pp.character_diagnostics:
+                extraction["pdf"]["character_diagnostics"] = True
         return {
             "schema_version": self.schema_version,
             "project": {
@@ -812,7 +816,7 @@ def _parse_extraction(value: object) -> ExtractionConfig:
         pdf_data = _mapping(data["pdf"], "data_curation.extraction.pdf")
         _fields(pdf_data, {"max_pages", "max_stream_bytes", "max_output_chars",
                            "fallback_backends", "compare_pages",
-                           "max_fallback_pages"},
+                           "max_fallback_pages", "character_diagnostics"},
                 "data_curation.extraction.pdf")
         defaults = PdfExtractionConfig()
         fallback_value = pdf_data.get("fallback_backends", [])
@@ -835,6 +839,7 @@ def _parse_extraction(value: object) -> ExtractionConfig:
                 pdf_data.get("max_fallback_pages",
                              defaults.max_fallback_pages),
                 "pdf.max_fallback_pages"),
+            character_diagnostics=pdf_data.get("character_diagnostics", False),
         )
     return ExtractionConfig(regional, max_bytes, repair, expected, partial,
                             formats, markdown, html, records, xml, pdf)

@@ -354,6 +354,7 @@ class PdfExtractor:
     fallback_backends: tuple[str, ...] = ()
     compare_pages: bool = False
     max_fallback_pages: int = 25
+    character_diagnostics: bool = False
     name = "pdf"
     version = "1.0"
     formats = ("pdf",)
@@ -364,6 +365,7 @@ class PdfExtractor:
                 or len(set(self.fallback_backends)) != len(self.fallback_backends)
                 or any(name not in BACKENDS for name in self.fallback_backends)
                 or type(self.compare_pages) is not bool
+                or type(self.character_diagnostics) is not bool
                 or (self.compare_pages and not self.fallback_backends)):
             raise ValueError("invalid PDF fallback configuration")
         for name in ("max_bytes", "max_pages", "max_stream_bytes",
@@ -405,6 +407,14 @@ class PdfExtractor:
                              for name in self.fallback_backends],
                 "compare_pages": self.compare_pages,
                 "max_fallback_pages": self.max_fallback_pages,
+            }
+        if self.character_diagnostics:
+            from . import pdf_characters
+            config["characters"] = {
+                "policy": pdf_characters.POLICY_VERSION,
+                "schema_version": pdf_characters.SCHEMA_VERSION,
+                "inspection_version": pdf_characters.INSPECTION_VERSION,
+                "limits": pdf_characters.limits(),
             }
         return canonical_sha256(config)
 
@@ -489,6 +499,15 @@ class PdfExtractor:
         counts = {"text": 0, "empty": 0, "image_only": 0, "vector_only": 0,
                   "uncertain": 0, "failed": 0}
         fallback_reports: list[dict[str, object]] = []
+        inspector = None
+        character_uncertain_pages = 0
+        if self.character_diagnostics:
+            from .pdf_characters import CharacterInspector
+            inspector = CharacterInspector(
+                max_stream_bytes=self.max_stream_bytes,
+                max_output_chars=self.max_output_chars,
+            )
+
         for index in range(total_pages):
             page_number = index + 1
             locator = f"pdf:page[{page_number}]"
@@ -504,7 +523,6 @@ class PdfExtractor:
                     MemoryError):
                 raise
             except Exception as exc:  # noqa: BLE001 - error por página aislado
-                page = None
                 extraction_error = type(exc).__name__
             text = extracted if isinstance(extracted, str) else ""
             if (len(text) > self.max_output_chars
@@ -520,6 +538,9 @@ class PdfExtractor:
             selected_version = engine_version
             abstained = False
             abstain_reason = None
+            abstain_code = "PDF_FALLBACK_ABSTAINED"
+            abstain_message = "PDF fallback cannot select page text safely"
+            abstain_details: dict[str, object] | None = None
             if self.fallback_backends:
                 from .pdf_backends import PageAttempt, attempt
                 from .pdf_selection import choose, signals, suspicious
@@ -573,6 +594,19 @@ class PdfExtractor:
                         abstain_reason = choice.reason
                         stripped = ""
                         extraction_error = None
+            page_char_report = None
+            if inspector is not None:
+                char_candidate = None
+                if not abstained and extraction_error is None:
+                    char_candidate = {
+                        "engine": selected_engine,
+                        "version": selected_version,
+                    }
+                page_char_report = inspector.inspect_page(
+                    page, page_number,
+                    text=stripped if extraction_error is None else "",
+                    candidate=char_candidate,
+                )
             if extraction_error is not None:
                 counts["failed"] += 1
                 reason = extraction_error
@@ -593,6 +627,32 @@ class PdfExtractor:
             usable = bool(stripped) and any(
                 not _unusable_char(char) for char in stripped
             )
+            if (usable and page_char_report is not None
+                    and page_char_report.get("material_loss")):
+                usable = False
+                abstained = True
+                char_reason = page_char_report.get("reason")
+                abstain_reason = (
+                    str(char_reason) if char_reason else
+                    "character_mapping_uncertain"
+                )
+                abstain_code = "PDF_CHARACTER_MAPPING_UNCERTAIN"
+                abstain_message = (
+                    "PDF character mapping is insufficient to accept page "
+                    "text safely"
+                )
+                abstain_details = {
+                    "page": page_number,
+                    "reason": abstain_reason,
+                    "state": page_char_report.get("state"),
+                    "fonts": [
+                        item.get("resource")
+                        for item in page_char_report.get("fonts", [])
+                        if item.get("material_loss")
+                    ],
+                }
+                character_uncertain_pages += 1
+                stripped = ""
             if usable:
                 if total_chars + len(stripped) > self.max_output_chars:
                     return _failure(
@@ -624,11 +684,9 @@ class PdfExtractor:
                     abstain_reason, None, engine_version, rotation,
                 ))
                 page_diagnostics.append(Diagnostic(
-                    "PDF_FALLBACK_ABSTAINED",
-                    "PDF fallback cannot select page text safely",
-                    Severity.WARNING,
+                    abstain_code, abstain_message, Severity.WARNING,
                     "extract", locator=locator,
-                    details={
+                    details=abstain_details or {
                         "page": page_number, "reason": abstain_reason,
                     },
                 ))
@@ -710,8 +768,10 @@ class PdfExtractor:
 
         material_missing = (counts["image_only"] + counts["vector_only"]
                             + counts["uncertain"] + counts["failed"])
+        character_report = inspector.report() if inspector is not None else None
         coverage = {
-            "schema_version": ("1.1" if self.fallback_backends
+            "schema_version": ("1.2" if self.character_diagnostics else
+                               "1.1" if self.fallback_backends
                                else PDF_COVERAGE_SCHEMA_VERSION),
             "engine": PDF_ENGINE,
             "engine_version": engine_version,
@@ -733,17 +793,53 @@ class PdfExtractor:
             coverage["fallback"] = {
                 "policy": "pdf-fallback-1", "attempted_pages": fallback_reports,
             }
+        character_diagnostics: list[Diagnostic] = []
+        if character_report is not None:
+            summary = character_report["summary"]
+            assert isinstance(summary, dict)
+            coverage["characters"] = {
+                "schema_version": character_report["schema_version"],
+                "policy_version": character_report["policy_version"],
+                "pages_inspected": summary["pages_inspected"],
+                "pages_with_material_loss": summary["pages_with_material_loss"],
+                "states": summary["states"],
+                "truncated": summary["truncated"],
+                "limit_reached": summary["limit_reached"],
+            }
+            severity = (Severity.WARNING
+                        if summary["pages_with_material_loss"]
+                        or summary["limit_reached"] else Severity.INFO)
+            character_diagnostics.append(Diagnostic(
+                "PDF_CHARACTER_DIAGNOSTICS",
+                "PDF character mapping diagnostics recorded",
+                severity, "extract",
+                details={"characters": character_report},
+            ))
+            if summary["limit_reached"]:
+                character_diagnostics.append(Diagnostic(
+                    "PDF_CHARACTER_INSPECTION_LIMIT",
+                    "PDF character inspection budget was exhausted",
+                    Severity.WARNING, "extract",
+                    details={
+                        "pages_inspected": summary["pages_inspected"],
+                        "fonts_inspected": summary["fonts_inspected"],
+                        "truncated": summary["truncated"],
+                    },
+                ))
         if counts["text"] == 0:
             if counts["failed"] == total_pages:
                 code = "DOCUMENT_CORRUPTED"
                 message = "PDF pages could not be parsed"
+            elif character_uncertain_pages:
+                code = "PDF_CHARACTER_MAPPING_UNCERTAIN"
+                message = "PDF character mapping could not accept any text page"
             else:
                 code = "PDF_NO_TEXT_LAYER"
                 message = "PDF has no extractable text layer"
             diagnostics = (Diagnostic(
                 code, message, Severity.ERROR, "extract",
                 details={"coverage": coverage},
-            ), *page_diagnostics)
+            ), *character_diagnostics, *page_diagnostics)
             return ExtractionResult(ExtractionState.FAILED,
                                     diagnostics=diagnostics)
 
@@ -755,6 +851,7 @@ class PdfExtractor:
             "extract",
             details={"coverage": coverage},
         )]
+        diagnostics_list.extend(character_diagnostics)
         diagnostics_list.extend(page_diagnostics)
         if partial:
             diagnostics_list.append(Diagnostic(

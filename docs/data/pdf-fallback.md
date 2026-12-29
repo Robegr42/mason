@@ -44,6 +44,19 @@ limpias; exige al menos un motor alternativo.
 - Una página material sin texto mantiene estado parcial y gate de
   entrenamiento del pipeline. El fallback no cambia permisos ni splits.
 
+## Integración con diagnóstico de caracteres (CORPUS-14)
+
+`character_diagnostics: true` puede combinarse con `fallback_backends`. El
+diagnóstico inspecciona el PDF original por página y registra el motor/versión
+del candidato elegido en `PDF_CHARACTER_DIAGNOSTICS.pages[].candidate`; no
+sustituye ni modifica `fallback.attempted_pages`. Si el candidato elegido aún
+presenta una pérdida material de mapa o una señal de artefacto no explicada,
+la página se abstiene con `PDF_CHARACTER_MAPPING_UNCERTAIN` y sigue el gate de
+parcialidad existente. La activación del diagnóstico no cambia los
+disparadores ni la selección de CORPUS-13 y, con ambos activos,
+`PDF_COVERAGE` usa esquema `1.2`. Detalles en
+[pdf-characters.md](pdf-characters.md).
+
 ## Límites y decisiones
 
 La comparación es léxica y conservadora. Diferencias de orden, contenido o

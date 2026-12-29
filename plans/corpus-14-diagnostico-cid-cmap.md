@@ -1,6 +1,6 @@
 # CORPUS-14 — Diagnóstico CID, CMap y mapas de caracteres PDF
 
-**Estado:** planificado; no implementado. **Fuente:** `CORPUS_PIPELINE_SPEC.md` §6.3 y lote 14. La recuperación de caracteres es CORPUS-15; este lote diagnostica y conserva evidencia.
+**Estado:** implementado en el checkout; pendiente de revisión y publicación. **Fuente:** `CORPUS_PIPELINE_SPEC.md` §6.3 y lote 14. La recuperación de caracteres es CORPUS-15; este lote diagnostica y conserva evidencia.
 
 ## Objetivo y estado comprobado
 

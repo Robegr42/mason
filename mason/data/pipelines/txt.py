@@ -671,6 +671,7 @@ def run_pipeline(
         fallback_backends=pdf_cfg.fallback_backends,
         compare_pages=pdf_cfg.compare_pages,
         max_fallback_pages=pdf_cfg.max_fallback_pages,
+        character_diagnostics=pdf_cfg.character_diagnostics,
     ))
     registry.register(Fb2Extractor(
         xml_limits, max_nodes=xml_cfg.max_nodes,

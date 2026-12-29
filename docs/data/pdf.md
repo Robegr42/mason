@@ -1,6 +1,6 @@
 # PDF básico y cobertura por página (CORPUS-12)
 
-CORPUS-12 añade extracción local de **capa textual preexistente** en PDF con `pypdf` como backend de referencia. El alcance básico inspecciona páginas, extrae texto con el modo `plain`, registra cobertura por página, diagnostica abstención y exige `allow_partial_documents` para conservar revisiones mixtas parciales. CORPUS-13 añade fallback textual opt-in, documentado en [pdf-fallback.md](pdf-fallback.md). Sin activarlo, este contrato y sus revisiones permanecen iguales. No hay OCR, visión, renderizado de páginas, modelos, red, reparación estructural ni reconstrucción CID/CMap. Resolución CID/CMap (CORPUS-14–15), reparación (CORPUS-16) y layout geométrico (CORPUS-17) quedan fuera de este lote.
+CORPUS-12 añade extracción local de **capa textual preexistente** en PDF con `pypdf` como backend de referencia. El alcance básico inspecciona páginas, extrae texto con el modo `plain`, registra cobertura por página, diagnostica abstención y exige `allow_partial_documents` para conservar revisiones mixtas parciales. CORPUS-13 añade fallback textual opt-in, documentado en [pdf-fallback.md](pdf-fallback.md). Sin activarlo, este contrato y sus revisiones permanecen iguales. CORPUS-14 añade diagnóstico opt-in de caracteres, documentado en [pdf-characters.md](pdf-characters.md); no recupera ni reescribe caracteres. No hay OCR, visión, renderizado de páginas, modelos, red, reparación estructural ni reconstrucción CID/CMap. La recuperación CID/CMap (CORPUS-15), reparación (CORPUS-16) y layout geométrico (CORPUS-17) quedan fuera de este lote.
 
 ## Dependencia y carga ligera
 
@@ -21,6 +21,8 @@ data_curation:
       max_pages: 1000                # cuota de páginas
       max_stream_bytes: 16777216     # 16 MiB por stream decodificado
       max_output_chars: 16777216     # 16 MiB de texto extraído
+      # CORPUS-14: opt-in independiente; ver pdf-characters.md
+      character_diagnostics: false
 ```
 
 - Los tres límites son enteros positivos. `pdf` solo puede declararse si `"pdf"` está en `formats`; declarar opciones con el formato inactivo produce `CONFIG_INVALID`.
@@ -112,7 +114,7 @@ Todos los errores de límite del parser se traducen a `RESOURCE_LIMIT` sin docum
 
 ## Diagnósticos
 
-`PDF_COVERAGE`, `PDF_PAGE_EMPTY`, `PDF_PAGE_IMAGE_ONLY`, `PDF_PAGE_VECTOR_ONLY`, `PDF_PAGE_UNCERTAIN`, `PDF_PAGE_EXTRACTION_FAILED`, `PDF_PARTIAL_EXTRACTION`, `PDF_NO_TEXT_LAYER`, `DOCUMENT_ENCRYPTED`, `DOCUMENT_CORRUPTED`, `DOCUMENT_TOO_LARGE`, `RESOURCE_LIMIT`, `DEPENDENCY_MISSING`, `FORMAT_MISMATCH`, `DOCUMENT_ID_REQUIRED`. Los diagnósticos incluyen códigos, página/localizador, conteos y, como máximo, el tipo de excepción en páginas fallidas; no incorporan el texto extraído ni metadatos del PDF. `OCR_FORBIDDEN` sigue reservado a la validación de configuración.
+`PDF_COVERAGE`, `PDF_PAGE_EMPTY`, `PDF_PAGE_IMAGE_ONLY`, `PDF_PAGE_VECTOR_ONLY`, `PDF_PAGE_UNCERTAIN`, `PDF_PAGE_EXTRACTION_FAILED`, `PDF_PARTIAL_EXTRACTION`, `PDF_NO_TEXT_LAYER`, `DOCUMENT_ENCRYPTED`, `DOCUMENT_CORRUPTED`, `DOCUMENT_TOO_LARGE`, `RESOURCE_LIMIT`, `DEPENDENCY_MISSING`, `FORMAT_MISMATCH`, `DOCUMENT_ID_REQUIRED`. Con `character_diagnostics: true` se añaden `PDF_CHARACTER_DIAGNOSTICS`, `PDF_CHARACTER_MAPPING_UNCERTAIN` y, si se agota el presupuesto, `PDF_CHARACTER_INSPECTION_LIMIT`; su contrato está en [pdf-characters.md](pdf-characters.md). Los diagnósticos incluyen códigos, página/localizador, conteos y, como máximo, el tipo de excepción en páginas fallidas; no incorporan el texto extraído ni metadatos del PDF. `OCR_FORBIDDEN` sigue reservado a la validación de configuración.
 
 ## Verificación
 
@@ -132,7 +134,7 @@ Resultado con Python 3.13.12 tras la estabilización XML/PDF: la suite `tests/da
 
 ## Límites y decisiones pendientes
 
-- **No implementado en este lote:** OCR, visión, renderizado, extracción de imágenes, modelos, red; backends alternativos (`pypdfium2`, `pdfminer.six`, Poppler/PDFBox/PyMuPDF), fallback, reparación (`qpdf`/`pikepdf`), resolución CID/CMap/`ToUnicode`/fuentes, layout geométrico, columnas/tablas, rotación reconstruida por geometría, compresión de texto o metadatos como contenido, y PDFs protegidos. `rotation` se registra, pero no se reordena el texto.
+- **No implementado en este lote:** OCR, visión, renderizado, extracción de imágenes, modelos, red; reparación (`qpdf`/`pikepdf`), recuperación/reparación CID/CMap/`ToUnicode`/fuentes (CORPUS-15), layout geométrico, columnas/tablas, rotación reconstruida por geometría, compresión de texto o metadatos como contenido, y PDFs protegidos. `rotation` se registra, pero no se reordena el texto. El fallback textual opt-in de CORPUS-13 y el diagnóstico de caracteres opt-in de CORPUS-14 están documentados aparte y, sin activarlos, este contrato conserva sus revisiones.
 - `pypdf` no demuestra fidelidad de Unicode, orden de lectura, tablas o geometría; el texto disponible se conserva sin reparación y la cobertura solo mide páginas/caracteres, no corrección semántica.
 - La política de materialidad es conservadora y binaria: un `image_only`, `vector_only`, `uncertain` o `failed` en un documento con texto lo marca parcial; una página `empty` sin operaciones no lo hace. El mantenedor decidió conservar este gate sin umbral numérico porque no hay corpus PDF autorizado y etiquetado por página para calibrarlo. La política exacta de páginas vacías podrá revisarse cuando exista esa evidencia.
 - Los límites de CPU/memoria están acotados por configuración del parser, pero no existe timeout duro de CPU ni aislamiento en proceso separado en este lote; si se aceptan PDFs no confiables a gran escala, debe revisarse el aislamiento y medirse memoria/tiempo con corpus hostil representativo. No se afirma un benchmark de rendimiento ni equivalencia entre motores.

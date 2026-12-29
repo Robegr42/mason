@@ -187,6 +187,46 @@ def _normalization_summary(report: NormalizationReport | None) -> dict[str, obje
     }
 
 
+def _confirmed_literal_cid_markers(document: Document) -> int:
+    """Count CID patterns backed by the optional CORPUS-14 PDF diagnostic.
+
+    Without an explicit character-diagnostics report the historical lexical
+    blocker remains unchanged.  A report can only waive markers it correlates
+    as literal source text (never extractor artifacts).
+    """
+    confirmed = 0
+    for item in document.diagnostics:
+        if item.code != "PDF_CHARACTER_DIAGNOSTICS":
+            continue
+        characters = item.details.get("characters")
+        if not isinstance(characters, Mapping):
+            continue
+        pages = characters.get("pages")
+        if not isinstance(pages, (list, tuple)):
+            continue
+        for page in pages:
+            if not isinstance(page, Mapping):
+                return 0
+            signals = page.get("signals")
+            if not isinstance(signals, Mapping):
+                continue
+            correlations = signals.get("correlations")
+            if not isinstance(correlations, (list, tuple)):
+                continue
+            for correlation in correlations:
+                if not isinstance(correlation, Mapping):
+                    continue
+                if correlation.get("signal") != "cid":
+                    continue
+                if (correlation.get("origin") != "literal_source"
+                        or correlation.get("unexplained_count", 0) != 0):
+                    return 0
+                count = correlation.get("extracted_count", 0)
+                if type(count) is int and count > 0:
+                    confirmed += count
+    return confirmed
+
+
 def evaluate_quality(
     document: Document,
     *,
@@ -235,7 +275,9 @@ def evaluate_quality(
         _add_unique(blockers, "NUL_CHARACTER")
     if unicode_metrics["disallowed_control_chars"] > 0 or removed_controls:
         _add_unique(blockers, "CONTROL_CHARACTER")
-    if unicode_metrics["cid_markers"] > 0 or "PDF_UNRESOLVED_CID" in diagnostic_codes:
+    confirmed_literal_cid = _confirmed_literal_cid_markers(document)
+    if (unicode_metrics["cid_markers"] > confirmed_literal_cid
+            or "PDF_UNRESOLVED_CID" in diagnostic_codes):
         _add_unique(blockers, "UNRESOLVED_CID")
     if "PARTIAL_DOCUMENT" in diagnostic_codes:
         _add_unique(blockers, "INCOMPLETE_COVERAGE")
