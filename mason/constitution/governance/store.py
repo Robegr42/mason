@@ -72,6 +72,17 @@ class GovernanceStoreMixin:
 
     def _gov_target(self, connection, project_id, target_type, target_id):
         from ..persistence.sqlite import _SPECS_BY_APPEND_ATTR
+        if target_type == 'graph_selection':
+            from ..evaluation.repository import _load
+            from ..graph.frozen_selection import validate_selection
+            value = _load(connection, project_id, target_id, 'graph_selection')
+            validate_selection(self, connection, value)
+            return value, value.digest_sha256, None
+        if target_type == 'formalization':
+            from ..formalization.service import load, validate_current
+            value = load(connection, project_id, target_id)
+            validate_current(self, connection, value)
+            return value, value.digest_sha256, None
         if target_type == 'ablation_spec':
             from ..evaluation.repository import _load
             from ..evaluation.ablation import validate_ablation
@@ -720,7 +731,7 @@ class GovernanceStoreMixin:
     def _gov_target_authors(self, connection, task):
         from .artifacts import EditorialTransformation, StatementInput, CaseDecision
         authors=set()
-        if task.target_type in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec'):
+        if task.target_type in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec','formalization','graph_selection'):
             target,_,_=self._gov_target(connection,task.project_id,task.target_type,task.target_id)
             authors.add(target.author_id)
         if task.target_type == 'case':
@@ -800,7 +811,9 @@ class GovernanceStoreMixin:
             if target.target_type in ('candidate','conflict'):
                 return self._gov_target_evidence(connection,project_id,target.target_type,target.target_id)
             return ()
-        if target_type == 'candidate': candidates=[target]
+        if target_type == 'formalization':
+            revisions=[self._gov_target(connection,project_id,'principle_revision',target.revision_id)[0]]
+        elif target_type == 'candidate': candidates=[target]
         elif target_type == 'principle_revision': revisions=[target]
         elif target_type == 'relation':
             span_ids.update(target.evidence_span_ids)

@@ -71,3 +71,7 @@ Mantener el README y las especificaciones alineados con las decisiones aprobadas
 - CAI-20 incorpora protocolo y gate pareado de test, comparación de releases y ablaciones aprobadas, métricas y preferencias humanas separadas, atribuciones revisables y seguimiento local; migración física `0016`. El diseño controlado exige fuentes y revisiones exactas; las ablaciones solo omiten reglas aisladas sin excepciones ni restricciones duras. No hay tracker externo ni equivalencia semántica automática. Ver `docs/constitution/comparisons.md`.
 
 - Corpus lote 02 añade `mason/data/`: DocumentIR 1.0/1.1, snapshots canónicos, registro de extractores y resolución exacta de evidencia; ver `docs/data/document-ir.md`. No hay parsers reales ni adaptador de producción a Constitution.
+
+- CAI-23 añade formalización proposicional finita revisada y selección candidata por grafo en `mason/constitution/formalization/` y `mason/constitution/graph/`, con migración física `0018` y comparación pareada CAI-20. La fidelidad es revisión humana local; los resultados no establecen consistencia de la prosa ni crean autoridad. La proyección usa casos `train/dev` autorizados y la selección se congela antes de test. Ver `docs/constitution/formalization.md`.
+
+- Integración CAI-21/23 pendiente: este checkout aislado no contiene CAI-21 (`0017`) y su migrador salta de `0016` a `0018`. No usar sus bases para integración; incorporar la migración real de CAI-21 y verificar 16→17→18 antes de integrar.

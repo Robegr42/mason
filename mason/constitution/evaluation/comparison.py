@@ -225,7 +225,7 @@ def compare_paired_runs(store, *, project_id, paired_protocol_id, paired_protoco
         _verify_alignments(store, connection, protocol, *datasets)
         opening = _checked_opening(store, connection, project_id, protocol, paired_protocol_digest, datasets)
         opening_id = opening['opening_id']
-        if protocol['comparison_kind'] == 'ablation':
+        if protocol['comparison_kind'] in ('ablation','graph_selection'):
             from types import SimpleNamespace
             aligns = [SimpleNamespace(alignment_id='identity-' + canonical_sha256(entry)[:24],
                       left_case_id=entry['revision_id'], right_case_id=entry['revision_id'],

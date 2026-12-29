@@ -89,3 +89,11 @@ La auditoría posterior de CAI-08/09/10 corrigió la vigencia de tareas sobre re
 CAI-20 implementa protocolo y gate pareado, comparación de releases y ablaciones aprobadas, métricas y preferencias humanas separadas, atribuciones revisables y seguimiento local. El diseño controlado exige revisiones y fuentes exactas; las ablaciones se limitan a omisiones aisladas sin restricciones duras ni excepciones. Ver [comparaciones](comparisons.md).
 
 La revisión de integridad de CAI-20 refuerza los vínculos de apertura y lectura, la identidad de los juicios, la comparación dev y la comprobación de ambos casos en preferencias; `controlled` compara los campos sustantivos de casos y rúbricas. Los seguimientos pueden consultarse con autorización y revalidación de referencias. La suite offline pasó 380 pruebas con Python 3.13 y `ResourceWarning` como error. Las comparaciones siguen sin demostrar equivalencia semántica ni causalidad.
+
+## CAI-23
+
+Formalización proposicional finita con traducciones revisadas sobre revisiones exactas, resultados e hipótesis append-only con CAS, testigos CAI-09 y casos humanos opcionales. La migración física es `0018`. La selección por grafo se deriva de casos autorizados `train/dev`, conserva reglas vinculantes, precedencias y excepciones, y permite una comparación pareada CAI-20 sobre una selección congelada y revisada. La cobertura mide referencias de casos; los resultados formales y sintéticos no demuestran fidelidad semántica ni establecen autoridad. Los contratos y límites están en [formalización](formalization.md).
+
+Antes de renumerar, la suite offline pasó 392 pruebas con Python 3.13 y `ResourceWarning` como error. Después de renumerar a `0018`, pasaron juntas 29 pruebas focalizadas de migraciones, formalización, testigos y selección, incluida la prueba añadida después de la suite; no se repitió la suite completa. `compileall`, `uv lock --check --offline` y `git diff --check` pasaron tras renumerar.
+
+Integración pendiente: CAI-21 reserva `0017` fuera de este worktree; CAI-23 se renumeró a `0018`. El checkout aislado salta de `0016` a `0018`, por lo que sus bases son solo de prueba y no deben migrarse hacia CAI-21. Falta incorporar CAI-21 y probar 16→17→18.
