@@ -147,7 +147,8 @@ class XmlFieldTests(unittest.TestCase):
     fields = (("title", ("book", "title")), ("body", ("book", "body")))
 
     def test_xml_explicit_fields_document_order_and_unselected_omitted(self):
-        result = XmlExtractor(fields=self.fields, root="catalog").extract(
+        result = XmlExtractor(fields=self.fields, root="catalog",
+                              profile="fields-1").extract(
             source(XML.encode("utf-8")))
         self.assertEqual(result.state, ExtractionState.COMPLETE)
         document = result.document
@@ -167,6 +168,47 @@ class XmlFieldTests(unittest.TestCase):
         restored = Document.from_snapshot(document.snapshot())
         self.assertEqual(restored, document)
         verify_document_view(document, render_document_markdown(document))
+
+    def test_fields_2_direct_text_and_exact_namespaces(self):
+        raw = b'''<a:catalog xmlns:a="urn:books" xmlns:b="urn:other">
+          <a:book><a:title>Public</a:title><b:title>SECRET-B</b:title>
+            <a:body>Visible <b:private>SECRET-CHILD</b:private> tail</a:body>
+          </a:book>
+          <b:book><a:title>SECRET-BOOK</a:title></b:book>
+        </a:catalog>'''
+        fields = (("title", ("a:book", "a:title")),
+                  ("body", ("a:book", "a:body")))
+        extractor = XmlExtractor(
+            fields=fields, root="a:catalog",
+            namespaces=(("a", "urn:books"), ("b", "urn:other")))
+        result = extractor.extract(source(raw))
+        self.assertEqual(result.state, ExtractionState.COMPLETE)
+        self.assertEqual([block.text for block in result.document.blocks],
+                         ["Public", "Visible tail"])
+        self.assertNotIn("SECRET", render_document_txt(result.document).text)
+        self.assertEqual(extractor.configuration()["profile"], "fields-2")
+
+        descendants = XmlExtractor(
+            fields=(("body", ("a:book", "a:body"), True),),
+            root="a:catalog", namespaces=(("a", "urn:books"),))
+        opted_in = descendants.extract(source(raw))
+        self.assertEqual(opted_in.document.blocks[0].text,
+                         "Visible SECRET-CHILD tail")
+        self.assertNotEqual(result.document.revision.config_sha256,
+                            opted_in.document.revision.config_sha256)
+
+        no_namespace = XmlExtractor(fields=(("title", ("book", "title")),))
+        self.assertEqual(no_namespace.extract(source(raw)).diagnostics[0].code,
+                         "EMPTY_TEXT")
+        legacy = XmlExtractor(fields=(("title", ("book", "title")),),
+                              profile="fields-1")
+        legacy_result = legacy.extract(source(raw))
+        self.assertEqual([block.text for block in legacy_result.document.blocks],
+                         ["Public", "SECRET-B", "SECRET-BOOK"])
+        self.assertEqual(legacy.configuration()["policy"], "explicit-fields-1")
+        self.assertNotIn("namespaces", legacy.configuration())
+        with self.assertRaises(ValueError):
+            XmlExtractor(fields=fields, root="a:catalog")
 
     def test_xml_profile_schema_and_safety(self):
         self.assertEqual(
@@ -369,6 +411,26 @@ class ConfigAndIngestionTests(unittest.TestCase):
         }), base_dir=self.root, authorized_root=self.root)
         self.assertEqual(xml_config.extraction.xml.root, "catalog")
         self.assertIn("xml", xml_config.effective_dict()["data_curation"]["extraction"])
+        safe_config = load_config_data(self.config(["xml"], {
+            "xml": {"root": "a:catalog", "namespaces": {"a": "urn:books"},
+                    "fields": [{"name": "body", "path": "a:book/a:body",
+                                "include_descendants": False}]},
+        }), base_dir=self.root, authorized_root=self.root)
+        self.assertEqual(safe_config.extraction.xml.profile, "fields-2")
+        self.assertEqual(safe_config.extraction.xml.namespaces,
+                         (("a", "urn:books"),))
+        self.assertNotEqual(safe_config.effective_sha256,
+                            xml_config.effective_sha256)
+        for bad_xml in (
+            {"fields": [{"name": "x", "path": "a:book"}]},
+            {"profile": "fields-1", "namespaces": {"a": "urn:books"},
+             "fields": [{"name": "x", "path": "a:book"}]},
+            {"fields": [{"name": "x", "path": "book",
+                         "include_descendants": "yes"}]},
+        ):
+            with self.subTest(xml=bad_xml), self.assertRaises(ContractError):
+                load_config_data(self.config(["xml"], {"xml": bad_xml}),
+                                 base_dir=self.root, authorized_root=self.root)
 
     def test_ingestion_extensions_signatures_preflight_and_encoding(self):
         docs = self.root / "docs"
@@ -412,6 +474,41 @@ class ConfigAndIngestionTests(unittest.TestCase):
 
 
 class PipelineLightFormatsTests(unittest.TestCase):
+    def test_pipeline_uses_safe_xml_profile_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / "docs"
+            docs.mkdir()
+            raw = (b'<a:catalog xmlns:a="urn:books" xmlns:b="urn:other">'
+                   b'<a:book><a:body>Public <b:secret>PRIVATE</b:secret>'
+                   b' tail</a:body></a:book>'
+                   b'<b:book><b:body>WRONG-NS</b:body></b:book></a:catalog>')
+            (docs / "catalog.xml").write_bytes(raw)
+            config = load_config_data({
+                "schema_version": "1.1",
+                "project": {"id": "proj1", "storage_root": "storage"},
+                "knowledge_source": {"type": "local", "path": "docs",
+                                     "include": ["*.xml"]},
+                "data_curation": {
+                    "extraction": {"formats": ["xml"], "xml": {
+                        "root": "a:catalog",
+                        "namespaces": {"a": "urn:books"},
+                        "fields": [
+                            {"name": "body", "path": "a:book/a:body"}]}},
+                    "views": {"document_ir": {"enabled": True}},
+                },
+            }, base_dir=root, authorized_root=root)
+            result = run_pipeline(
+                config, run_id="safe-xml",
+                sources={"catalog.xml": make_record(raw, "safe-xml")})
+            item = result.document_ir_manifest.documents[0]
+            document = SnapshotStore(config.project.storage_root,
+                                     project_id="proj1").read(item.snapshot)
+            self.assertEqual(document.blocks[0].text, "Public tail")
+            self.assertNotIn("PRIVATE", render_document_txt(document).text)
+            self.assertNotIn("WRONG-NS", render_document_txt(document).text)
+            verify_run(result.run_dir, config.project.storage_root)
+
     def test_pipeline_routes_all_light_formats_views_permissions_and_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -144,6 +144,9 @@ ALLOWED_EXTRACTION_FORMATS = (
 )
 RECORD_FORMATS = ("csv", "json", "jsonl", "tsv")
 _XML_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
+_XML_QNAME_PATTERN = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z0-9_.-]{0,127}:)?[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,34 +247,39 @@ class RecordsExtractionConfig:
 class XmlFieldConfig:
     name: str
     path: tuple[str, ...]
+    include_descendants: bool = False
 
     def __post_init__(self) -> None:
         if type(self.name) is not str or not _XML_NAME_PATTERN.fullmatch(self.name):
             _error("CONFIG_INVALID", "xml field name is invalid", "xml.fields[].name")
         if (type(self.path) is not tuple or not self.path
-                or any(type(part) is not str or not _XML_NAME_PATTERN.fullmatch(part)
+                or any(type(part) is not str or not _XML_QNAME_PATTERN.fullmatch(part)
                        for part in self.path)):
             _error("CONFIG_INVALID",
-                   "xml field path must be slash-separated local element names",
+                   "xml field path must be slash-separated qualified names",
                    "xml.fields[].path")
+        if type(self.include_descendants) is not bool:
+            _error("CONFIG_INVALID", "include_descendants must be boolean",
+                   "xml.fields[].include_descendants")
 
 
 @dataclass(frozen=True, slots=True)
 class XmlExtractionConfig:
-    profile: str = "fields-1"
+    profile: str = "fields-2"
     root: str | None = None
     fields: tuple[XmlFieldConfig, ...] = ()
     max_nodes: int = 100_000
     max_depth: int = 64
     max_output_chars: int = 16 * 1024 * 1024
+    namespaces: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
-        if self.profile != "fields-1":
-            _error("CONFIG_INVALID", "only fields-1 XML profile is supported",
+        if self.profile not in {"fields-1", "fields-2"}:
+            _error("CONFIG_INVALID", "unsupported XML field profile",
                    "xml.profile")
         if self.root is not None and (type(self.root) is not str
-                                      or not _XML_NAME_PATTERN.fullmatch(self.root)):
-            _error("CONFIG_INVALID", "xml.root must be a local element name",
+                                      or not _XML_QNAME_PATTERN.fullmatch(self.root)):
+            _error("CONFIG_INVALID", "xml.root must be a qualified name",
                    "xml.root")
         if type(self.fields) is not tuple or any(
                 not isinstance(item, XmlFieldConfig) for item in self.fields):
@@ -280,6 +288,30 @@ class XmlExtractionConfig:
         names = [item.name for item in self.fields]
         if len(names) != len(set(names)):
             _error("CONFIG_INVALID", "xml field names must be unique", "xml.fields")
+        if (type(self.namespaces) is not tuple or any(
+                type(item) is not tuple or len(item) != 2
+                or type(item[0]) is not str or not _XML_NAME_PATTERN.fullmatch(item[0])
+                or type(item[1]) is not str or not item[1]
+                or len(item[1]) > 1024 or any(char.isspace() or ord(char) < 32
+                                               for char in item[1])
+                for item in self.namespaces)):
+            _error("CONFIG_INVALID", "invalid XML namespace mapping", "xml.namespaces")
+        prefixes = [prefix for prefix, _uri in self.namespaces]
+        if len(prefixes) != len(set(prefixes)):
+            _error("CONFIG_INVALID", "duplicate XML namespace prefix", "xml.namespaces")
+        if self.profile == "fields-1":
+            if self.namespaces or (self.root is not None and ":" in self.root) or any(
+                    item.include_descendants or any(":" in part for part in item.path)
+                    for item in self.fields):
+                _error("CONFIG_INVALID", "fields-1 accepts local names only",
+                       "xml")
+        else:
+            used = ([self.root] if self.root is not None else []) + [
+                part for item in self.fields for part in item.path
+            ]
+            if any(":" in part and part.split(":", 1)[0] not in prefixes
+                   for part in used):
+                _error("CONFIG_INVALID", "unbound XML namespace prefix", "xml")
         for name in ("max_nodes", "max_depth", "max_output_chars"):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
@@ -464,8 +496,8 @@ class PipelineConfig:
             }
         if {"xml", "fb2"} & set(self.extraction.formats):
             xp = self.extraction.xml
-            extraction["xml"] = {
-                "profile": xp.profile,
+            xml_effective = {
+                "profile": xp.profile if "xml" in self.extraction.formats else "fields-1",
                 "root": xp.root,
                 "fields": [{"name": item.name, "path": "/".join(item.path)}
                            for item in xp.fields],
@@ -473,6 +505,14 @@ class PipelineConfig:
                 "max_depth": xp.max_depth,
                 "max_output_chars": xp.max_output_chars,
             }
+            if "xml" in self.extraction.formats and xp.profile == "fields-2":
+                xml_effective["namespaces"] = dict(xp.namespaces)
+                xml_effective["fields"] = [
+                    {"name": item.name, "path": "/".join(item.path),
+                     "include_descendants": item.include_descendants}
+                    for item in xp.fields
+                ]
+            extraction["xml"] = xml_effective
         if "pdf" in self.extraction.formats:
             pp = self.extraction.pdf
             extraction["pdf"] = {
@@ -701,7 +741,7 @@ def _parse_extraction(value: object) -> ExtractionConfig:
         xml_data = _mapping(data["xml"], "data_curation.extraction.xml")
         _fields(xml_data, {
             "profile", "root", "fields", "max_nodes", "max_depth",
-            "max_output_chars",
+            "max_output_chars", "namespaces",
         }, "data_curation.extraction.xml")
         defaults = XmlExtractionConfig()
         root_value = xml_data.get("root")
@@ -716,7 +756,7 @@ def _parse_extraction(value: object) -> ExtractionConfig:
             parsed_fields = []
             for index, item in enumerate(raw_xml_fields):
                 rule = _mapping(item, f"data_curation.extraction.xml.fields[{index}]")
-                _fields(rule, {"name", "path"},
+                _fields(rule, {"name", "path", "include_descendants"},
                         f"data_curation.extraction.xml.fields[{index}]",
                         required={"name", "path"})
                 name = _str(rule["name"], f"xml.fields[{index}].name")
@@ -725,12 +765,20 @@ def _parse_extraction(value: object) -> ExtractionConfig:
                 if any(not part for part in parts):
                     _error("CONFIG_INVALID", "xml field path has empty segment",
                            f"xml.fields[{index}].path")
-                parsed_fields.append(XmlFieldConfig(name, tuple(parts)))
+                parsed_fields.append(XmlFieldConfig(
+                    name, tuple(parts),
+                    _bool(rule.get("include_descendants", False),
+                          f"xml.fields[{index}].include_descendants")))
             xml_fields = tuple(parsed_fields)
+        raw_namespaces = xml_data.get("namespaces", {})
+        if type(raw_namespaces) is not dict:
+            _error("CONFIG_INVALID", "xml.namespaces must be a mapping",
+                   "xml.namespaces")
         xml = XmlExtractionConfig(
             profile=_str(xml_data.get("profile", defaults.profile), "xml.profile"),
             root=root_value,
             fields=xml_fields,
+            namespaces=tuple(sorted(raw_namespaces.items())),
             max_nodes=_positive_int(
                 xml_data.get("max_nodes", defaults.max_nodes), "xml.max_nodes"),
             max_depth=_positive_int(

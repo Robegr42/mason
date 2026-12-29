@@ -674,8 +674,10 @@ def run_pipeline(
         max_output_chars=xml_cfg.max_output_chars))
     if xml_cfg.fields:
         registry.register(XmlExtractor(
-            fields=tuple((item.name, item.path) for item in xml_cfg.fields),
-            root=xml_cfg.root, limits=xml_limits,
+            fields=tuple((item.name, item.path, item.include_descendants)
+                         for item in xml_cfg.fields),
+            root=xml_cfg.root, profile=xml_cfg.profile,
+            namespaces=xml_cfg.namespaces, limits=xml_limits,
             max_nodes=xml_cfg.max_nodes,
             max_output_chars=xml_cfg.max_output_chars))
     records_cfg = config.extraction.records

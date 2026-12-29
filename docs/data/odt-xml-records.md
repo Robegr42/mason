@@ -28,13 +28,15 @@ data_curation:
       max_output_chars: 16777216
       max_field_chars: 1048576
     xml:
-      profile: "fields-1"           # único perfil versionado para .xml
-      root: "catalog"               # raíz esperada opcional
+      profile: "fields-2"           # perfil seguro predeterminado
+      root: "catalog"               # sin prefijo = sin namespace
+      namespaces: {}                # prefijos -> URI exacta, sin acceso a red
       fields:
         - name: "title"
-          path: "book/title"        # nombres locales separados por "/"
+          path: "book/title"        # nombres exactos separados por "/"
         - name: "body"
           path: "book/body"
+          include_descendants: false # solo texto directo; true es opt-in
       max_nodes: 100000
       max_depth: 64
       max_output_chars: 16777216
@@ -69,9 +71,9 @@ data_curation:
 
 ### XML de campos (`xml`)
 
-- Perfil versionado `fields-1`, exigido en configuración. Cada regla tiene `name` único y `path` de segmentos locales separados por `/`, relativo a la raíz; no se admite XPath, predicados, atributos, `*`, `//` ni acceso a red. `root` comprueba la raíz esperada si se declara.
-- Se emiten solo los elementos que coinciden con una ruta seleccionada, en orden de documento; cada hoja es `kind: xml_field` con atributos `field` y `path` y localizador `xml:field[i]/match[j]`. **El comportamiento actual incluye todo el texto descendiente del elemento coincidente**, incluso el de hijos que no tienen una regla propia. Los elementos fuera de ese subárbol no se emiten. Revisar el alcance de cada ruta antes de autorizar una vista de entrenamiento.
-- Las rutas y la raíz comparan nombres locales sin URI de namespace. Dos elementos de namespaces distintos con la misma secuencia de nombres locales coinciden con la misma regla; la distinción por namespace queda pendiente de un contrato explícito.
+- Perfil versionado `fields-2` predeterminado. Cada regla tiene `name` único y `path` de segmentos separados por `/`, relativo a la raíz; no se admite XPath, predicados, atributos, `*` ni `//`. `root` comprueba la raíz esperada si se declara. Los segmentos sin prefijo coinciden solo con elementos **sin namespace**; `prefijo:nombre` exige un prefijo declarado en `xml.namespaces` y coincide con su URI exacta. Por ejemplo, `namespaces: {b: "urn:books"}` y `path: "b:book/b:title"`. Las URIs solo se comparan; nunca se descargan.
+- Se emiten solo los elementos que coinciden con una ruta seleccionada, en orden de documento; cada hoja es `kind: xml_field` con atributos `field` y `path` y localizador `xml:field[i]/match[j]`. En `fields-2`, cada regla extrae **solo texto directo** del elemento y las colas de sus hijos. El texto de los hijos no se emite salvo que exista una regla para ellos o se declare `include_descendants: true` en esa regla. Esta opción incluye todo el texto del subárbol, incluso hijos no seleccionados; revisar su alcance antes de autorizar vistas de entrenamiento.
+- `fields-1` permanece legible solo al declarar `profile: "fields-1"` explícitamente. Conserva nombres locales sin distinguir namespaces y extrae todo el texto descendiente, igual que las revisiones anteriores; no admite `namespaces`, prefijos ni `include_descendants`. El digest de una configuración `fields-1` permanece igual. Migrar a `fields-2` requiere revisar rutas y namespaces, y produce otra revisión.
 - Un campo sin coincidencias emite `XML_FIELD_MISSING`; si no hay ningún texto se devuelve `EMPTY_TEXT`. Raíz distinta → `XML_PROFILE_MISMATCH`. DTD, entidades, XInclude y XML malformado no producen documento.
 - El `config_sha256` de la revisión incluye perfil, raíz, campos, límites y política; cambiar la selección produce otra revisión.
 
