@@ -157,6 +157,47 @@ class PromptSelectionPolicy:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class PromptProjection:
+    """Optional deterministic projection for module/language compilation.
+
+    When omitted, prompt compilation is byte-for-byte unchanged.  Text
+    overrides carry already reviewed variant text and never alter the original
+    revision digest stored in ``IncludedRevision``.
+    """
+    module_ids: tuple[str, ...] | None = None
+    text_overrides: tuple[tuple[str, str, str, str], ...] = ()
+    diagnostics: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.module_ids is not None:
+            if type(self.module_ids) is not tuple or not self.module_ids:
+                raise ValueError("projection module_ids must be a nonempty tuple or None")
+            for index, item in enumerate(self.module_ids):
+                _wrap(require_id, item, f"module_ids[{index}]")
+            if len(set(self.module_ids)) != len(self.module_ids):
+                raise ValueError("projection module_ids must be unique")
+        if type(self.text_overrides) is not tuple:
+            raise ValueError("projection text_overrides must be a tuple")
+        seen: set[str] = set()
+        for index, item in enumerate(self.text_overrides):
+            if type(item) is not tuple or len(item) != 4:
+                raise ValueError(f"text_overrides[{index}] must be a 4-tuple")
+            revision_id, language, text, variant_id = item
+            _wrap(require_id, revision_id, "revision_id")
+            _wrap(require_language_tag, language, "language")
+            _wrap(require_text, text, "text", 200_000)
+            _wrap(require_id, variant_id, "variant_id")
+            if revision_id in seen:
+                raise ValueError("projection text_overrides revision must be unique")
+            seen.add(revision_id)
+        if type(self.diagnostics) is not tuple:
+            raise ValueError("projection diagnostics must be a tuple")
+        for index, item in enumerate(self.diagnostics):
+            if type(item) is not str or not item or len(item) > 500:
+                raise ValueError(f"projection diagnostics[{index}] must be bounded text")
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class IncludedRevision:
     entry_id: str
     revision_id: str

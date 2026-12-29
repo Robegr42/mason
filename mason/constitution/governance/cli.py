@@ -7,6 +7,8 @@ from ..persistence import SQLiteStore
 constitution_app = typer.Typer(no_args_is_help=True, help='Constitutional workflows (local actor selection).')
 review_app = typer.Typer(no_args_is_help=True, help='Review queue and human decisions.')
 constitution_app.add_typer(review_app, name='review')
+from ..modules.cli import modules_app
+constitution_app.add_typer(modules_app, name='modules')
 
 
 def _member(store, project, actor):

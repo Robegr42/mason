@@ -14,6 +14,7 @@ from .models import (
     IncludedRevision,
     PromptCompilation,
     PromptMessage,
+    PromptProjection,
     PromptSelectionPolicy,
 )
 from .ports import TargetMessage
@@ -181,6 +182,7 @@ def compile_prompt(
     case_revision_id: str | None = None,
     case_digest: str | None = None,
     query_text: str | None = None,
+    projection: PromptProjection | None = None,
 ) -> PromptCompilation:
     if arm not in ("baseline", "full", "retrieved"):
         raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "unsupported prompt arm")
@@ -229,9 +231,11 @@ def compile_prompt(
             diagnostics=("baseline_no_release_instructions",),
         )
 
+    if projection is not None and not isinstance(projection, PromptProjection):
+        raise InferenceError(InferenceErrorCode.INVALID_REQUEST, "projection must be PromptProjection")
     if query_text is None:
         query_text = " ".join(message.content for message in case_messages if message.role == "user")
-    selection = select_prompt_revisions(snapshot, policy, arm=arm, query_text=query_text)
+    selection = select_prompt_revisions(snapshot, policy, arm=arm, query_text=query_text, projection=projection)
     header = (
         f"Instrucciones normativas aprobadas (release {release_id} v{release_version}; "
         f"plantilla {COMPILER_TEMPLATE_ID} v{COMPILER_TEMPLATE_VERSION}).\n"
@@ -317,6 +321,7 @@ def compile_release_prompt(
     case_revision_id: str | None = None,
     case_digest: str | None = None,
     query_text: str | None = None,
+    projection: PromptProjection | None = None,
 ) -> PromptCompilation:
     from ..releases.service import get_release
 
@@ -335,4 +340,5 @@ def compile_release_prompt(
         case_revision_id=case_revision_id,
         case_digest=case_digest,
         query_text=query_text,
+        projection=projection,
     )

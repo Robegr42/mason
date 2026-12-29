@@ -1,6 +1,6 @@
 # CAI-24 — Núcleo general, overlays de dominio y varios idiomas
 
-**Estado:** extensión opcional planificada; no implementada. Su activación depende de una necesidad de composición o idioma demostrada por el proyecto.
+**Estado:** implementada con límites en el worktree `feat/cai-24` (migración `0019`). Detalle, contratos y límites en `docs/constitution/modules.md`.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §2.1, §3, §7.2–7.4, §10–12 y §17 (CAI-24). **Dependencias funcionales:** releases CAI-12 y evaluación comparativa CAI-20. CAI-23 puede aportar análisis formal opcional, pero no es requisito.
 
@@ -25,7 +25,7 @@ Componer un núcleo constitucional general con módulos de dominio sin transferi
 | Crear | `mason/constitution/modules/{models,composition,language}.py` | Manifests, vista candidata y variantes idiomáticas con linaje. |
 | Actualizar | `mason/constitution/graph/`, `conflicts/`, `governance/`, `synthesis/` | Análisis de conflictos, revisión y nuevo borrador cuando haya autoridad combinada. |
 | Actualizar | `mason/constitution/inference/{selection,compiler}.py` | Proyección por módulo/idioma y budget sin alterar el IR ni los prompts históricos. |
-| Crear/actualizar | Siguiente migración SQLite y consultas | CAS, aislamiento, refs/revisiones históricas y digest de estado; elegir versión física al ejecutar. |
+| Crear/actualizar | Migración `0019` y `persistence/modules.py` | `module_artifacts` append-only, CAS por proyecto, aislamiento, `subject_id`, digest de estado y verificación de histórico de migraciones. |
 | Crear | `tests/constitution/test_{module_composition,language_variants}.py` | Núcleo+dominio, conflictos, excepciones y fallback explícito. |
 | Crear/actualizar al ejecutar | `docs/constitution/modules.md`, `implementation-status.md`, `AGENTS.md` y este plan | Semántica de composición, permisos, idiomas y límites. |
 
@@ -52,3 +52,11 @@ Componer un núcleo constitucional general con módulos de dominio sin transferi
 - No fijar dominios ni idiomas obligatorios para Mason; elegirlos cuando exista un caso de uso concreto.
 
 **Criterio de terminado:** módulos y variantes versionados, composición trazable y revisable, nueva ratificación cuando corresponda y evaluación que detecte filtración de ámbitos/excepciones.
+
+
+## Estado de ejecución en este worktree
+
+- Implementados: manifiestos `core`/`overlay`, política de composición congelada, reglas `precedence`/`exception_scope` revisadas por decisión humana, vista candidata determinista con hallazgos de colisiones/dependencias/condiciones/ámbito/conflictos CAI-09, revisión y autorización explícitas, borrador síntesis CAI-11 enlazado y release CAI-12 con `module_lineage`, variantes por idioma con revisión/fallback/error e invalidación por cambio de revisión, proyección opcional en compilación CAI-19 y evaluación provisional CAI-19/20 por módulo e idioma.
+- Ver `docs/constitution/modules.md` para semántica y límites.
+- Migración: `0019` después de `0016`; `0017`/`0018` quedan reservadas por CAI-21/CAI-23 en otros worktrees. `apply_migrations` falla cerrado si detecta historia intermedia ausente; no se verificó compatibilidad conjunta con esas ramas.
+- Límites abiertos: sin traducción remota, sin normalización Unicode, sin gold humano por idioma, evaluación sintética provisional y autoridad normativa solo por revisión/ratificación humana explícita.
