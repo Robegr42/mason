@@ -1,6 +1,6 @@
 # CORPUS-08 — HTML/XHTML y seguridad
 
-**Estado:** planificado; implementación no iniciada.
+**Estado:** implementado en el worktree `feat/corpus-pipeline` (CORPUS-08; sin commit).
 
 **Fuente:** `CORPUS_PIPELINE_SPEC.md` §3–4, §8, §16 y §18 (lote 08); contratos y serializadores previstos en CORPUS-07.
 
@@ -34,12 +34,12 @@ Hoy el inventario clasifica HTML UTF-8 como `text` y no tiene preflight HTML. So
 
 ## Pasos de ejecución
 
-1. **08.1 — Cerrar política y parser.** Comparar parser(es) candidatos con fixtures HTML roto/XHTML, entidades, scripts, malicia de entidades y límites. Definir perfil `document` y perfil opt-in `article`, reglas de visibilidad y elementos excluidos, versión y diagnósticos antes de escribir el adaptador.
-2. **08.2 — Preflight y cuotas.** Incorporar selección HTML/XHTML local bajo la raíz autorizada, verificar fuente/hash y aplicar límites antes y durante parseo. XHTML usa preflight XML endurecido; ninguna URL externa se abre. Distinguir fallo técnico de documento ilegible o parcial.
-3. **08.3 — DOM a DocumentIR.** Mapear nodos estructurales a árbol de bloques compartido con 07; preservar espacios en `pre`/`code`, orden de tabla, títulos y párrafos, texto de enlace y notas. Evitar duplicación de texto padre/hijos y registrar nodos descartados, desconocidos o ambiguos.
-4. **08.4 — Políticas de contenido.** Implementar perfil conservador y opción de artículo en el mismo extractor/servicio, con reglas y config digest versionados. No aplicar limpieza global que quite prólogos, bibliografía o texto de libro. Los casos ambiguos pasan a revisión.
-5. **08.5 — Integración y verificación.** Registrar extractor, almacenar snapshots inmutables, usar calidad y exportadores por revisión existentes; ampliar flujo de corpus solo con verificación multibloque y permisos. Mantener compatibilidad de manifiestos y del recorrido TXT.
-6. **08.6 — Documentación y regresión.** Documentar dependencia elegida, límites de seguridad, exclusiones, observabilidad y comportamiento sin red; ejecutar pruebas de datos y comprobaciones de import/lock/diff.
+1. **[x] 08.1 — Cerrar política y parser.** Comparar parser(es) candidatos con fixtures HTML roto/XHTML, entidades, scripts, malicia de entidades y límites. Definir perfil `document` y perfil opt-in `article`, reglas de visibilidad y elementos excluidos, versión y diagnósticos antes de escribir el adaptador.
+2. **[x] 08.2 — Preflight y cuotas.** Incorporar selección HTML/XHTML local bajo la raíz autorizada, verificar fuente/hash y aplicar límites antes y durante parseo. XHTML usa preflight XML endurecido; ninguna URL externa se abre. Distinguir fallo técnico de documento ilegible o parcial.
+3. **[x] 08.3 — DOM a DocumentIR.** Mapear nodos estructurales a árbol de bloques compartido con 07; preservar espacios en `pre`/`code`, orden de tabla, títulos y párrafos, texto de enlace y notas. Evitar duplicación de texto padre/hijos y registrar nodos descartados, desconocidos o ambiguos.
+4. **[x] 08.4 — Políticas de contenido.** Implementar perfil conservador y opción de artículo en el mismo extractor/servicio, con reglas y config digest versionados. No aplicar limpieza global que quite prólogos, bibliografía o texto de libro. Los casos ambiguos pasan a revisión.
+5. **[x] 08.5 — Integración y verificación.** Registrar extractor, almacenar snapshots inmutables, usar calidad y exportadores por revisión existentes; ampliar flujo de corpus solo con verificación multibloque y permisos. Mantener compatibilidad de manifiestos y del recorrido TXT.
+6. **[x] 08.6 — Documentación y regresión.** Documentar dependencia elegida, límites de seguridad, exclusiones, observabilidad y comportamiento sin red; ejecutar pruebas de datos y comprobaciones de import/lock/diff.
 
 ## Estrategia de pruebas y aceptación
 
@@ -63,4 +63,11 @@ CORPUS-08 termina cuando HTML y XHTML locales admitidos producen `DocumentIR` re
 
 ## Evidencia de ejecución
 
-Pendiente. Registrar rutas reales, parser(es), versiones, pruebas, límites y decisiones de compatibilidad al implementarlo. Este plan no inicia la implementación.
+Implementado en `feat/corpus-pipeline` sin commit:
+
+- **Dependencia/parser:** sin cambios en `pyproject.toml` ni `uv.lock`. HTML usa `html.parser` de la biblioteca estándar con árbol acotado y cierre implícito controlado; XHTML usa `xml.parsers.expat` estricto con DTD/entidades/notaciones/externas prohibidas. Se descartaron `lxml` (sin rueda Python 3.13 en la caché offline y ausente del lock) y `tinyhtml5` (puro y MIT, pero añade dos dependencias directas/transitivas y exige rehacer el lock offline); los fixtures de HTML roto, entidades, scripts, XHTML hostil y límites quedan cubiertos por la opción estándar. Detalle y límites en `docs/data/html.md`. Import perezoso de `html.parser`/`expat`; `import mason.data` no carga `lxml`, `tinyhtml5`, `markdown_it`, `yaml`, modelos ni CLI.
+- **Código:** `mason/data/extractors/html.py` (`HtmlExtractor`, `XhtmlExtractor`), cambios en `mason/data/config.py` (`HtmlExtractionConfig`, formatos `html`/`xhtml`, digest efectivo compatible), `mason/data/ingestion/scanner.py` (preflight XML para `.xhtml` y extensión textual HTML/XHTML), `mason/data/pipeline` (`mason/data/pipelines/txt.py`: enrutado, registro, extractores `html`/`xhtml`/`mixed`), `mason/data/reports/manifests.py`, `mason/data/extractors/__init__.py` y `mason/data/__init__.py`.
+- **Contrato:** `DocumentIR` 1.1 con kinds compartidos con 07, localizadores `html:...`, perfil `document` conservador y `article` opt-in versionados, límites de bytes/nodos/profundidad/atributos/caracteres por atributo/entidades/salida/enlaces, destinos saneados, diagnósticos sin texto fuente ni URLs, exclusión explícita de scripts/estilos/templates/recursos/controles/ocultos y aviso de visibilidad ambigua. Reutiliza `SnapshotStore`, normalización/calidad, exportadores TXT/Markdown y verificación multibloque; `.xhtml` malformado/DTD se rechaza sin fallback a HTML tolerante; runs TXT/Markdown históricos sin cambios de esquema ni digest.
+- **Pruebas:** `tests/data/test_html.py` (9 pruebas): capítulo de libro con orden/estructura/código/tabla/notas/enlaces y vistas desde snapshot, span exacto, artículo opt-in sin navegación/ruido, HTML roto/entidades/visibilidad ambigua/parcialidad, seguridad sin red/ejecución/lectura de archivos, XHTML estricto con DTD/entidades/malformado y sin fallback, límites, configuración/digest, integración de pipeline/permisos/splits/JSONL/vistas/verificación y alteración detectada, import ligero.
+- **Verificación:** `python3.13 -m unittest discover -s tests/data -v` con Python 3.13.12 y caché de PyYAML/markdown-it-py → **80 pruebas OK** (71 previas + 9 nuevas); `uv lock --check --offline` OK; `git diff --check` sin errores; composición de imports ligera sin `torch`/`transformers`/`peft`/`mason.cli`/`mason.constitution`/parsers opcionales. No se ejecutó la suite Constitution, OCR, modelos, red ni descargas de pesos.
+- **Límites/decisiones abiertas:** parser HTML no es navegador ni HTML5 completo (sin agencia de adopción/foster parenting/CSS externo); perfil `article` puede perder contenido editorial si se aplica fuera de su propósito y no debe heredarse a Constitution por existencia de la vista; no hay EPUB/ZIP/spine (CORPUS-09), MathML semántico, OCR, modelos, CLI de datos ni autenticación multiusuario.
