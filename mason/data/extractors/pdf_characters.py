@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
 import json
+from types import MappingProxyType
 from typing import Any
 
 SCHEMA_VERSION = "1.0"
@@ -51,6 +52,7 @@ _FIXED_UTF16_CMAPS = frozenset({
     "/UniGB-UTF16-H", "/UniGB-UTF16-V", "/UniJIS-UTF16-H",
     "/UniJIS-UTF16-V", "/UniKS-UTF16-H", "/UniKS-UTF16-V",
 })
+_IDENTITY_CMAPS = frozenset({"/Identity-H", "/Identity-V"})
 _DELIMITERS = frozenset(b"()<>[]{}/%")
 _WHITESPACE = frozenset(b"\x00\t\n\x0c\r ")
 _TEXT_OPS = frozenset({b"Tj", b"TJ", b"'", b'"'})
@@ -62,6 +64,74 @@ class InspectionLimit(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryCode:
+    """One original source code observed in page content, kept in memory."""
+
+    length: int
+    code: int
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryChunk:
+    """Ordered text-showing operand or ActualText event for the resolver."""
+
+    sequence: int
+    kind: str
+    text: str | None
+    span_id: int | None
+    resource: str | None
+    font_fingerprint: str | None
+    codes: tuple[RecoveryCode, ...]
+    unresolved_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class FontRecoveryEvidence:
+    """Immutable per-page snapshot of the evidence for one font resource."""
+
+    resource: str
+    fingerprint: str
+    subtype: str
+    is_type0: bool
+    descendant_subtype: str | None
+    to_unicode_present: bool
+    to_unicode_state: str
+    to_unicode_reason: str | None
+    to_unicode_has_usecmap: bool
+    simple_encoding_state: str | None
+    simple_encoding_reason: str | None
+    type0_encoding_state: str | None
+    type0_encoding_reason: str | None
+    type0_encoding_name: str | None
+    type0_identity: bool
+    type0_has_usecmap: bool
+    cid_to_gid_map: str | None
+    embedded_font_keys: tuple[str, ...]
+    to_unicode_lookup: Mapping[tuple[int, int], tuple[str | None, str | None]]
+    simple_lookup: Mapping[int, tuple[str | None, str | None]]
+    cid_lookup: Mapping[tuple[int, int], tuple[int | None, str | None]]
+    font_file_key: str | None = field(compare=False, repr=False)
+    font_file_stream: object | None = field(compare=False, repr=False)
+    cid_to_gid_stream: object | None = field(compare=False, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class PageRecoveryEvidence:
+    """Internal ordered page evidence; never part of the public report."""
+
+    page: int
+    chunks: tuple[RecoveryChunk, ...]
+    fonts: Mapping[str, FontRecoveryEvidence]
+    source_text: str
+    source_complete: bool
+    limit_reached: bool
+    inspection_complete: bool
+    page_issues: tuple[str, ...]
+    text_operators: int
+    decoded_chars: int
 
 
 class _AmbiguousCodes(Exception):
@@ -93,6 +163,11 @@ def limits() -> dict[str, int]:
         "max_page_decode_chars": MAX_PAGE_DECODE_CHARS,
         "max_actual_text_chars": MAX_ACTUAL_TEXT_CHARS,
     }
+
+
+def read_recovery_stream(value: Any, max_bytes: int) -> tuple[bytes | None, str | None]:
+    """Bounded stream read for the recovery resolver (never exposes bytes)."""
+    return _stream_bytes(value, max_bytes)
 
 
 @lru_cache(maxsize=1)
@@ -397,6 +472,10 @@ class _CMap:
     entry_count: int = 0
     codespace_count: int = 0
     cid_entries: int = 0
+    cid_chars: dict[tuple[int, int], int] = field(default_factory=dict)
+    cid_ranges: list[tuple[int, int, int, int]] = field(default_factory=list)
+    cid_conflicts: bool = False
+    cid_invalid: bool = False
     multi_character: int = 0
     limit_reached: bool = False
     syntax_errors: list[str] = field(default_factory=list)
@@ -432,6 +511,25 @@ class _CMap:
             return None, "missing"
         unique = set(matches)
         if len(unique) > 1:
+            return None, "conflict"
+        return matches[0], None
+
+    def lookup_cid(self, length: int, code: int) -> tuple[int | None, str | None]:
+        if self.cid_invalid:
+            return None, "invalid"
+        matches: list[int] = []
+        key = (length, code)
+        if key in self.cid_chars:
+            matches.append(self.cid_chars[key])
+        for range_length, low, high, cid in self.cid_ranges:
+            if range_length == length and low <= code <= high:
+                value = cid + (code - low)
+                if value < 0 or value > 0xFFFFFFFF:
+                    return None, "invalid"
+                matches.append(value)
+        if not matches:
+            return None, "missing"
+        if len(set(matches)) > 1 or self.cid_conflicts:
             return None, "conflict"
         return matches[0], None
 
@@ -646,11 +744,27 @@ def _parse_cid_block(cmap: _CMap, block: str, count: int,
         if kind == "keyword" and value == end:
             break
         if kind == "hex":
+            source = value
             if block == "begincidchar":
                 second = lexer.next()
                 if second is None or second[0] not in ("int", "hex"):
                     cmap.fail("invalid_cidchar")
                     return
+                if not 1 <= len(source) <= MAX_CODE_BYTES:
+                    cmap.cid_invalid = True
+                    continue
+                if second[0] == "hex":
+                    cid = int.from_bytes(second[1], "big")
+                else:
+                    cid = int(second[1])
+                if cid < 0:
+                    cmap.cid_invalid = True
+                    continue
+                key = (len(source), int.from_bytes(source, "big"))
+                previous = cmap.cid_chars.get(key)
+                if previous is not None and previous != cid:
+                    cmap.cid_conflicts = True
+                cmap.cid_chars[key] = cid
             else:
                 second = lexer.next()
                 if second is None or second[0] != "hex":
@@ -660,6 +774,28 @@ def _parse_cid_block(cmap: _CMap, block: str, count: int,
                 if third is None or third[0] not in ("int", "hex"):
                     cmap.fail("invalid_cidrange")
                     return
+                high = second[1]
+                if (not 1 <= len(source) <= MAX_CODE_BYTES
+                        or len(high) != len(source)):
+                    cmap.cid_invalid = True
+                    continue
+                low_code = int.from_bytes(source, "big")
+                high_code = int.from_bytes(high, "big")
+                if low_code > high_code:
+                    cmap.cid_invalid = True
+                    continue
+                if third[0] == "hex":
+                    cid = int.from_bytes(third[1], "big")
+                else:
+                    cid = int(third[1])
+                if cid < 0:
+                    cmap.cid_invalid = True
+                    continue
+                if len(cmap.cid_ranges) >= MAX_CMAP_RANGES:
+                    cmap.cid_invalid = True
+                    continue
+                cmap.cid_ranges.append(
+                    (len(source), low_code, high_code, cid))
             entries += 1
             cmap.entry_count += 1
             cmap.cid_entries += 1
@@ -671,7 +807,6 @@ def _parse_cid_block(cmap: _CMap, block: str, count: int,
             return
     if entries != count:
         cmap.fail(block + "_count_mismatch")
-
 
 def _skip_unknown_block(lexer: _CMapLexer, block: str) -> None:
     end = "end" + block[5:]
@@ -814,6 +949,8 @@ class _Type0Encoding:
     has_usecmap: bool = False
     cid_entries: int = 0
     limit_reached: bool = False
+    identity: bool = False
+    cmap: _CMap | None = None
 
 
 @dataclass
@@ -846,6 +983,9 @@ class _FontInfo:
     codes_ambiguous: bool = False
     reasons: list[str] = field(default_factory=list)
     resolve_cache: dict[tuple[int, int, bool], tuple[str | None, str, str | None]] = field(default_factory=dict)
+    font_file_key: str | None = field(default=None, repr=False, compare=False)
+    font_file_stream: object | None = field(default=None, repr=False, compare=False)
+    cid_to_gid_stream: object | None = field(default=None, repr=False, compare=False)
 
     def add_reason(self, reason: str) -> None:
         if reason not in self.reasons and len(self.reasons) < 16:
@@ -919,7 +1059,8 @@ class _FontInfo:
         return None, "none", "code_not_in_to_unicode"
 
 
-def _parse_simple_encoding(encoding_obj: Any) -> _SimpleEncoding:
+def _parse_simple_encoding(encoding_obj: Any, *,
+                           recovery: bool = False) -> _SimpleEncoding:
     classes = _classes()
     result = _SimpleEncoding()
     try:
@@ -997,7 +1138,9 @@ def _parse_simple_encoding(encoding_obj: Any) -> _SimpleEncoding:
             result.reason = "differences_limit"
             return result
         value = _resolve(item)
-        if type(value) is int:
+        is_code = (isinstance(value, int) and not isinstance(value, bool)
+                   if recovery else type(value) is int)
+        if is_code:
             if not 0 <= value <= 255:
                 result.state = "invalid"
                 result.reason = "differences_code_invalid"
@@ -1049,6 +1192,7 @@ def _parse_type0_encoding(encoding_obj: Any,
         if encoding_name in _FIXED_UTF16_CMAPS:
             result.state = "valid"
             result.codespaces = [(2, 0x0000, 0xFFFF)]
+            result.identity = encoding_name in _IDENTITY_CMAPS
         else:
             result.state = "unknown"
             result.reason = "predefined_cmap_unresolved"
@@ -1070,6 +1214,8 @@ def _parse_type0_encoding(encoding_obj: Any,
         result.has_usecmap = cmap.has_usecmap
         result.cid_entries = cmap.cid_entries
         result.limit_reached = cmap.limit_reached
+        if not cmap.limit_reached and cmap.state in ("valid", "unknown"):
+            result.cmap = cmap
         if cmap.limit_reached:
             result.state = "unknown"
             result.reason = cmap.reason or "encoding_cmap_limit"
@@ -1270,8 +1416,57 @@ def _cid_metadata(font_dict: Any) -> tuple[dict[str, object] | None, str | None]
         return None, None
 
 
+def _capture_recovery_sources(font_dict: Any) -> tuple[
+        str | None, object | None, object | None]:
+    """Keep bounded pypdf object references for lazy recovery only."""
+    classes = _classes()
+    descendant = None
+    descriptor = None
+    try:
+        subtype = _name(_resolve(font_dict.get("/Subtype")))
+        if subtype == "/Type0":
+            descendants = _resolve(font_dict.get("/DescendantFonts"))
+            if isinstance(descendants, classes["ArrayObject"]) and descendants:
+                child = _resolve(descendants[0])
+                if isinstance(child, classes["DictionaryObject"]):
+                    descendant = child
+        raw_descriptor = _resolve(font_dict.get("/FontDescriptor"))
+        if isinstance(raw_descriptor, classes["DictionaryObject"]):
+            descriptor = raw_descriptor
+        elif descendant is not None:
+            raw_descriptor = _resolve(descendant.get("/FontDescriptor"))
+            if isinstance(raw_descriptor, classes["DictionaryObject"]):
+                descriptor = raw_descriptor
+    except Exception:
+        return None, None, None
+    cid_stream = None
+    if descendant is not None:
+        try:
+            raw_map = _resolve(descendant.get("/CIDToGIDMap"))
+            if isinstance(raw_map, classes["StreamObject"]):
+                cid_stream = raw_map
+        except Exception:
+            cid_stream = None
+    font_file_key = None
+    font_file_stream = None
+    if descriptor is not None:
+        for key in ("/FontFile2", "/FontFile", "/FontFile3"):
+            try:
+                value = descriptor.get(key)
+                if value is None:
+                    continue
+                resolved = _resolve(value)
+                if isinstance(resolved, classes["StreamObject"]):
+                    font_file_key = key
+                    font_file_stream = resolved
+                    break
+            except Exception:
+                continue
+    return font_file_key, font_file_stream, cid_stream
+
+
 def _inspect_font(resource: str, font_dict: Any,
-                  max_stream_bytes: int) -> _FontInfo:
+                  max_stream_bytes: int, *, recovery: bool = False) -> _FontInfo:
     classes = _classes()
     fingerprint, subtype, base_font = _fingerprint_metadata(
         None, font_dict, max_stream_bytes
@@ -1366,7 +1561,8 @@ def _inspect_font(resource: str, font_dict: Any,
         }
     else:
         raw_encoding = font_dict.get("/Encoding") if hasattr(font_dict, "get") else None
-        simple_encoding = _parse_simple_encoding(raw_encoding)
+        simple_encoding = _parse_simple_encoding(raw_encoding,
+                                                  recovery=recovery)
         if (raw_encoding is None and subtype in ("/Type1", "/MMType1",
                                                  "/TrueType")):
             base_name = (base_font or "").lstrip("/")
@@ -1430,6 +1626,8 @@ def _inspect_font(resource: str, font_dict: Any,
         cmap=cmap, to_unicode_missing=to_unicode_missing,
         to_unicode_present=to_unicode_present,
     )
+    (info.font_file_key, info.font_file_stream,
+     info.cid_to_gid_stream) = _capture_recovery_sources(font_dict)
     # Structural mapping state before observed-code coverage.
     if cmap is not None and cmap.limit_reached:
         info.structural_map_state = "unknown"
@@ -1554,9 +1752,13 @@ class _PageWork:
     font_order: list[str] = field(default_factory=list)
     current_font: str | None = None
     graphics_stack: list[str | None] = field(default_factory=list)
-    marked_stack: list[str | None] = field(default_factory=list)
+    marked_stack: list[tuple[str | None, int | None]] = field(default_factory=list)
     actual_text_spans: int = 0
     actual_text_chars: int = 0
+    actual_text_span_counter: int = 0
+    collect_recovery: bool = False
+    recovery_sequence: int = 0
+    recovery_chunks: list[RecoveryChunk] = field(default_factory=list)
     text_operators: int = 0
     content_operations: int = 0
     decoded_chars: list[str] = field(default_factory=list)
@@ -1585,10 +1787,34 @@ class _PageWork:
         self.decoded_length += len(text)
 
     def current_actual_text(self) -> str | None:
-        for value in reversed(self.marked_stack):
+        for value, _span in reversed(self.marked_stack):
             if value:
                 return value
         return None
+
+    def current_actual_span(self) -> int | None:
+        for value, span in reversed(self.marked_stack):
+            if value:
+                return span
+        return None
+
+    def next_recovery_sequence(self) -> int:
+        sequence = self.recovery_sequence
+        self.recovery_sequence += 1
+        return sequence
+
+    def add_recovery_chunk(self, *, kind: str, text: str | None = None,
+                           span_id: int | None = None,
+                           resource: str | None = None,
+                           font_fingerprint: str | None = None,
+                           codes: tuple[RecoveryCode, ...] = (),
+                           unresolved_bytes: int = 0) -> None:
+        if not self.collect_recovery:
+            return
+        self.recovery_chunks.append(RecoveryChunk(
+            self.next_recovery_sequence(), kind, text, span_id,
+            resource, font_fingerprint, codes, unresolved_bytes,
+        ))
 
 
 def _resolve_font(work: _PageWork, fonts_dict: Any, resource: str,
@@ -1633,10 +1859,28 @@ def _resolve_font(work: _PageWork, fonts_dict: Any, resource: str,
         work.fonts[resource] = info
         work.font_order.append(resource)
         return info
-    info = _inspect_font(resource, font_dict, max_stream_bytes)
+    info = _inspect_font(resource, font_dict, max_stream_bytes,
+                         recovery=work.collect_recovery)
     work.fonts[resource] = info
     work.font_order.append(resource)
     return info
+
+
+def _record_text_chunk(work: _PageWork, resource: str | None,
+                       info: _FontInfo | None,
+                       codes: tuple[RecoveryCode, ...],
+                       unresolved_bytes: int,
+                       span_id: int | None) -> None:
+    if not work.collect_recovery:
+        return
+    work.add_recovery_chunk(
+        kind="text",
+        span_id=span_id,
+        resource=resource,
+        font_fingerprint=(info.fingerprint if info is not None else None),
+        codes=codes,
+        unresolved_bytes=unresolved_bytes,
+    )
 
 
 def _process_string(work: _PageWork, obj: Any,
@@ -1650,10 +1894,15 @@ def _process_string(work: _PageWork, obj: Any,
         raw = getattr(obj, "original_bytes", None)
         if raw is None and isinstance(obj, str):
             raw = str(obj).encode("latin-1", "replace")
+    active_span = (work.current_actual_span()
+                   if work.collect_recovery else None)
     if not isinstance(raw, (bytes, bytearray)):
         work.add_issue("text_operand_unresolved")
         work.unresolved_bytes += 1
         work.decoded_complete = False
+        resource = work.current_font
+        info = work.fonts.get(resource) if resource is not None else None
+        _record_text_chunk(work, resource, info, (), 1, active_span)
         return
     raw = bytes(raw)
     if not raw:
@@ -1668,6 +1917,7 @@ def _process_string(work: _PageWork, obj: Any,
                 work.limit_reached = True
                 work.limit_reason = "font_resource_limit"
                 work.add_issue("font_resource_limit")
+                _record_text_chunk(work, key, None, (), len(raw), active_span)
                 return
             info = _FontInfo(
                 resource=key,
@@ -1682,8 +1932,7 @@ def _process_string(work: _PageWork, obj: Any,
                                  "limit_reached": False},
                 to_unicode_report={"present": False, "state": "missing",
                                    "reason": None, "entries": 0,
-                                   "codespace_ranges": 0,
-                                   "mapped_observed": 0,
+                                   "codespace_ranges": 0, "mapped_observed": 0,
                                    "unmapped_observed": 0,
                                    "multi_character_mappings": 0,
                                    "limit_reached": False,
@@ -1700,12 +1949,15 @@ def _process_string(work: _PageWork, obj: Any,
         work.unresolved_bytes += len(raw)
         work.decoded_complete = False
         work.add_issue("no_font_selected")
+        _record_text_chunk(work, key, work.fonts[key], (), len(raw),
+                           active_span)
         return
     info = work.fonts.get(resource)
     if info is None:
         work.limit_reached = True
         work.limit_reason = "font_resource_limit"
         work.add_issue("font_resource_limit")
+        _record_text_chunk(work, resource, None, (), len(raw), active_span)
         return
     if info.limit_reached:
         info.unresolved_bytes += len(raw)
@@ -1713,6 +1965,7 @@ def _process_string(work: _PageWork, obj: Any,
         work.decoded_complete = False
         work.limit_reached = True
         work.limit_reason = info.limit_reason or "inspection_limit"
+        _record_text_chunk(work, resource, info, (), len(raw), active_span)
         return
     remaining_occurrences = MAX_CODE_OCCURRENCES_PER_PAGE - work.code_occurrences
     if remaining_occurrences < 1 or len(raw) > remaining_occurrences:
@@ -1725,6 +1978,7 @@ def _process_string(work: _PageWork, obj: Any,
         work.limit_reached = True
         work.limit_reason = "code_occurrence_limit"
         work.add_issue("code_occurrence_limit")
+        _record_text_chunk(work, resource, info, (), len(raw), active_span)
         return
     try:
         if info.is_type0:
@@ -1739,6 +1993,8 @@ def _process_string(work: _PageWork, obj: Any,
                 work.decoded_complete = False
                 info.add_reason("codespace_unresolved")
                 work.add_issue("codespace_unresolved")
+                _record_text_chunk(work, resource, info, (), len(raw),
+                                   active_span)
                 return
             codes, unresolved = _split_codes(raw, codespaces)
         else:
@@ -1751,6 +2007,7 @@ def _process_string(work: _PageWork, obj: Any,
         work.unresolved_bytes += len(raw)
         work.decoded_complete = False
         work.add_issue("ambiguous_code_length")
+        _record_text_chunk(work, resource, info, (), len(raw), active_span)
         return
     except InspectionLimit as exc:
         info.limit_reached = True
@@ -1761,7 +2018,13 @@ def _process_string(work: _PageWork, obj: Any,
         work.limit_reached = True
         work.limit_reason = exc.reason
         work.add_issue(exc.reason)
+        _record_text_chunk(work, resource, info, (), len(raw), active_span)
         return
+    recovery_codes = tuple(
+        RecoveryCode(length, value) for length, value in codes
+    )
+    _record_text_chunk(work, resource, info, recovery_codes,
+                       unresolved, active_span)
     if unresolved:
         info.unresolved_bytes += unresolved
         work.unresolved_bytes += unresolved
@@ -1817,7 +2080,6 @@ def _process_string(work: _PageWork, obj: Any,
                 evidence_map[item] = int(evidence_map.get(item, 0)) + 1
             if mapped_text is not None:
                 work.append_decoded(mapped_text)
-
 
 def _finalize_font(info: _FontInfo) -> tuple[dict[str, object], bool]:
     observed_codes: list[dict[str, object]] = []
@@ -1943,6 +2205,80 @@ def _finalize_font(info: _FontInfo) -> tuple[dict[str, object], bool]:
     return report, bool(material)
 
 
+def _cid_lookup_for(info: _FontInfo, length: int,
+                    code: int) -> tuple[int | None, str | None]:
+    encoding = info.type0_encoding
+    if encoding is None:
+        return None, "cid_encoding_missing"
+    if encoding.identity:
+        if length != 2:
+            return None, "cid_encoding_length"
+        return code, None
+    if encoding.limit_reached:
+        return None, encoding.reason or "encoding_cmap_limit"
+    if encoding.state in ("invalid", "ambiguous"):
+        return None, encoding.reason or "encoding_cmap_invalid"
+    if encoding.cmap is not None and encoding.state == "valid":
+        cid, issue = encoding.cmap.lookup_cid(length, code)
+        if cid is not None:
+            return cid, None
+        if issue == "conflict":
+            return None, "encoding_cmap_ambiguous"
+        if issue == "invalid":
+            return None, "encoding_cmap_invalid"
+        return None, "code_not_in_encoding_cmap"
+    return None, encoding.reason or "encoding_cmap_unresolved"
+
+
+def _font_recovery_evidence(info: _FontInfo) -> FontRecoveryEvidence:
+    observed = sorted(info.observed.keys())
+    to_unicode_lookup: dict[tuple[int, int], tuple[str | None, str | None]] = {}
+    simple_lookup: dict[int, tuple[str | None, str | None]] = {}
+    cid_lookup: dict[tuple[int, int], tuple[int | None, str | None]] = {}
+    for length, code in observed:
+        if info.cmap is not None:
+            to_unicode_lookup[(length, code)] = info.cmap.lookup(length, code)
+        if not info.is_type0 and info.simple_encoding is not None and length == 1:
+            simple_lookup[code] = info.simple_encoding.decode(code)
+        if info.is_type0:
+            cid_lookup[(length, code)] = _cid_lookup_for(info, length, code)
+    type0_encoding = info.type0_encoding
+    simple_encoding = info.simple_encoding
+    return FontRecoveryEvidence(
+        resource=info.resource,
+        fingerprint=info.fingerprint,
+        subtype=info.subtype,
+        is_type0=info.is_type0,
+        descendant_subtype=info.descendant_subtype,
+        to_unicode_present=info.to_unicode_present,
+        to_unicode_state=(info.cmap.state if info.cmap is not None else "missing"),
+        to_unicode_reason=(info.cmap.reason if info.cmap is not None else None),
+        to_unicode_has_usecmap=bool(info.cmap and info.cmap.has_usecmap),
+        simple_encoding_state=(simple_encoding.state
+                               if simple_encoding is not None else None),
+        simple_encoding_reason=(simple_encoding.reason
+                                if simple_encoding is not None else None),
+        type0_encoding_state=(type0_encoding.state
+                              if type0_encoding is not None else None),
+        type0_encoding_reason=(type0_encoding.reason
+                               if type0_encoding is not None else None),
+        type0_encoding_name=(type0_encoding.name
+                             if type0_encoding is not None else None),
+        type0_identity=bool(type0_encoding and type0_encoding.identity),
+        type0_has_usecmap=bool(type0_encoding and type0_encoding.has_usecmap),
+        cid_to_gid_map=info.cid_to_gid_map,
+        embedded_font_keys=tuple(name for name in
+                                 info.font_descriptor.get("embedded", [])
+                                 if isinstance(name, str)),
+        to_unicode_lookup=MappingProxyType(to_unicode_lookup),
+        simple_lookup=MappingProxyType(simple_lookup),
+        cid_lookup=MappingProxyType(cid_lookup),
+        font_file_key=info.font_file_key,
+        font_file_stream=info.font_file_stream,
+        cid_to_gid_stream=info.cid_to_gid_stream,
+    )
+
+
 def _signal_correlation(source_text: str, extracted_text: str,
                         source_complete: bool) -> tuple[
                             dict[str, object], bool]:
@@ -1988,14 +2324,23 @@ def _signal_correlation(source_text: str, extracted_text: str,
 class CharacterInspector:
     """Stateful per-document inspector invoked by ``PdfExtractor``."""
 
-    def __init__(self, *, max_stream_bytes: int, max_output_chars: int) -> None:
+    def __init__(self, *, max_stream_bytes: int, max_output_chars: int,
+                 collect_recovery: bool = False) -> None:
         self.max_stream_bytes = max_stream_bytes
         self.max_output_chars = max_output_chars
+        self.collect_recovery = collect_recovery
         self.pages: list[dict[str, object]] = []
         self.font_entries = 0
         self.truncated = False
         self.limit_reached = False
         self.state_counts: dict[str, int] = {}
+        self._recovery_evidence: dict[int, PageRecoveryEvidence] = {}
+
+    def page_evidence(self, page_number: int) -> PageRecoveryEvidence | None:
+        return self._recovery_evidence.get(page_number)
+
+    def pop_page_evidence(self, page_number: int) -> PageRecoveryEvidence | None:
+        return self._recovery_evidence.pop(page_number, None)
 
     def _limit_page(self, page_number: int, reason: str,
                     candidate: dict[str, object] | None,
@@ -2049,7 +2394,8 @@ class CharacterInspector:
             self.state_counts["unknown"] = self.state_counts.get("unknown", 0) + 1
             return report
         classes = _classes()
-        work = _PageWork(page_number, page, text, candidate)
+        work = _PageWork(page_number, page, text, candidate,
+                         collect_recovery=self.collect_recovery)
         try:
             resources = None
             try:
@@ -2144,7 +2490,7 @@ class CharacterInspector:
                         work.limit_reason = "marked_content_depth"
                         work.add_issue("marked_content_depth")
                         raise InspectionLimit("marked_content_depth")
-                    work.marked_stack.append(None)
+                    work.marked_stack.append((None, None))
                 elif operator == b"BDC":
                     if len(work.marked_stack) >= MAX_MARKED_DEPTH:
                         work.limit_reached = True
@@ -2152,6 +2498,7 @@ class CharacterInspector:
                         work.add_issue("marked_content_depth")
                         raise InspectionLimit("marked_content_depth")
                     actual_text = None
+                    span_id = None
                     invalid = False
                     if len(operands) >= 2:
                         props = operands[1]
@@ -2182,6 +2529,13 @@ class CharacterInspector:
                                         actual_text = value
                                         work.actual_text_spans += 1
                                         work.actual_text_chars += len(value)
+                                        work.actual_text_span_counter += 1
+                                        span_id = work.actual_text_span_counter
+                                        work.add_recovery_chunk(
+                                            kind="actual_text",
+                                            text=value,
+                                            span_id=span_id,
+                                        )
                                         work.append_decoded(value)
                                     else:
                                         invalid = True
@@ -2189,7 +2543,7 @@ class CharacterInspector:
                                     invalid = True
                     if invalid:
                         work.add_issue("actual_text_invalid")
-                    work.marked_stack.append(actual_text)
+                    work.marked_stack.append((actual_text, span_id))
                 elif operator == b"EMC":
                     if work.marked_stack:
                         work.marked_stack.pop()
@@ -2336,6 +2690,23 @@ class CharacterInspector:
             "signals": signals_report,
             "page_issues": sorted(set(work.page_issues + page_reasons))[:16],
         }
+        if self.collect_recovery:
+            evidence_fonts = {
+                resource: _font_recovery_evidence(work.fonts[resource])
+                for resource in work.font_order if resource in work.fonts
+            }
+            self._recovery_evidence[page_number] = PageRecoveryEvidence(
+                page=page_number,
+                chunks=tuple(work.recovery_chunks),
+                fonts=MappingProxyType(evidence_fonts),
+                source_text=source_text,
+                source_complete=source_complete,
+                limit_reached=bool(work.limit_reached or self.limit_reached),
+                inspection_complete=not work.limit_reached,
+                page_issues=tuple(report["page_issues"]),
+                text_operators=work.text_operators,
+                decoded_chars=work.decoded_length,
+            )
         self.pages.append(report)
         state = str(report["state"])
         self.state_counts[state] = self.state_counts.get(state, 0) + 1

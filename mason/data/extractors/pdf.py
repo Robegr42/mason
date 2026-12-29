@@ -14,7 +14,7 @@ from importlib.util import find_spec
 from io import BytesIO
 import unicodedata
 
-from mason.contracts import DocumentRevision, canonical_sha256
+from mason.contracts import ContractError, DocumentRevision, canonical_sha256
 from mason.data.document import (Block, Diagnostic, Document, ExtractionResult,
                                  ExtractionState, Provenance, Severity,
                                  derived_digest, stable_block_id)
@@ -275,7 +275,10 @@ def _page_evidence(page, dictionary_object, null_object) -> dict[str, object]:
 
 
 def _page_provenance(record, locator: str, page: int, engine_version: str,
-                     rotation: int | None, engine: str = PDF_ENGINE) -> Provenance:
+                     rotation: int | None, engine: str = PDF_ENGINE,
+                     recovery: dict[str, object] | None = None,
+                     source_repair: dict[str, object] | None = None
+                     ) -> Provenance:
     attributes: dict[str, object] = {
         "engine": engine,
         "engine_version": engine_version,
@@ -284,6 +287,10 @@ def _page_provenance(record, locator: str, page: int, engine_version: str,
     }
     if rotation is not None:
         attributes["rotation"] = rotation
+    if recovery is not None:
+        attributes["recovery"] = recovery
+    if source_repair is not None:
+        attributes["source_repair"] = source_repair
     return Provenance(
         record.source_id,
         record.source_revision,
@@ -297,7 +304,9 @@ def _page_provenance(record, locator: str, page: int, engine_version: str,
 
 def _page_block(record, locator: str, page: int, text: str,
                 engine_version: str, rotation: int | None,
-                engine: str = PDF_ENGINE) -> Block:
+                engine: str = PDF_ENGINE,
+                recovery: dict[str, object] | None = None,
+                source_repair: dict[str, object] | None = None) -> Block:
     attributes: dict[str, object] = {
         "engine": engine,
         "engine_version": engine_version,
@@ -306,12 +315,17 @@ def _page_block(record, locator: str, page: int, text: str,
     }
     if rotation is not None:
         attributes["rotation"] = rotation
+    if recovery is not None:
+        attributes["recovered"] = True
+        attributes["recovery"] = recovery
+    if source_repair is not None:
+        attributes["source_repair"] = source_repair
     return Block(
         stable_block_id(record.document_id, locator),
         PDF_PAGE_KIND,
         text,
         (_page_provenance(record, locator, page, engine_version, rotation,
-                          engine),),
+                          engine, recovery, source_repair),),
         page=page,
         locator=locator,
         attributes=attributes,
@@ -320,7 +334,9 @@ def _page_block(record, locator: str, page: int, text: str,
 
 def _partial_page_block(record, locator: str, page: int, status: str,
                         reason: str | None, has_images: bool | None,
-                        engine_version: str, rotation: int | None) -> Block:
+                        engine_version: str, rotation: int | None,
+                        source_repair: dict[str, object] | None = None
+                        ) -> Block:
     attributes: dict[str, object] = {
         "engine": PDF_ENGINE,
         "engine_version": engine_version,
@@ -333,15 +349,45 @@ def _partial_page_block(record, locator: str, page: int, status: str,
         attributes["has_images"] = has_images
     if rotation is not None:
         attributes["rotation"] = rotation
+    if source_repair is not None:
+        attributes["source_repair"] = source_repair
     return Block(
         stable_block_id(record.document_id, locator),
         PDF_PAGE_KIND,
         None,
-        (_page_provenance(record, locator, page, engine_version, rotation),),
+        (_page_provenance(record, locator, page, engine_version, rotation,
+                          None, source_repair),),
         partial=True,
         page=page,
         locator=locator,
         attributes=attributes,
+    )
+
+
+def _source_repair_context(source) -> dict[str, object] | None:
+    derivation = getattr(source, "derivation", None)
+    if derivation is None:
+        return None
+    from .pdf_repair import (repair_diagnostic_details, repair_lineage,
+                             validate_repair_lineage)
+    receipt, digest = validate_repair_lineage(
+        source.record.source_sha256, source.content, derivation)
+    return {
+        "receipt": receipt,
+        "receipt_sha256": digest,
+        "lineage": repair_lineage(receipt, digest),
+        "details": repair_diagnostic_details(receipt, digest),
+    }
+
+
+def _repair_diagnostic(context: dict[str, object] | None) -> Diagnostic | None:
+    if context is None:
+        return None
+    return Diagnostic(
+        "PDF_STRUCTURAL_REPAIR",
+        "PDF structural repair lineage recorded",
+        Severity.INFO, "extract",
+        details=context["details"],
     )
 
 
@@ -355,6 +401,7 @@ class PdfExtractor:
     compare_pages: bool = False
     max_fallback_pages: int = 25
     character_diagnostics: bool = False
+    character_recovery: bool = False
     name = "pdf"
     version = "1.0"
     formats = ("pdf",)
@@ -366,8 +413,12 @@ class PdfExtractor:
                 or any(name not in BACKENDS for name in self.fallback_backends)
                 or type(self.compare_pages) is not bool
                 or type(self.character_diagnostics) is not bool
+                or type(self.character_recovery) is not bool
                 or (self.compare_pages and not self.fallback_backends)):
             raise ValueError("invalid PDF fallback configuration")
+        if self.character_recovery and not self.character_diagnostics:
+            raise ValueError(
+                "character_recovery requires character_diagnostics")
         for name in ("max_bytes", "max_pages", "max_stream_bytes",
                      "max_output_chars", "max_fallback_pages"):
             value = getattr(self, name)
@@ -380,7 +431,7 @@ class PdfExtractor:
         except (ImportError, ValueError):
             return False
 
-    def _configuration(self, engine_version: str) -> str:
+    def _configuration(self, engine_version: str, repair_context=None) -> str:
         config = {
             "engine": PDF_ENGINE,
             "engine_version": engine_version,
@@ -416,30 +467,67 @@ class PdfExtractor:
                 "inspection_version": pdf_characters.INSPECTION_VERSION,
                 "limits": pdf_characters.limits(),
             }
+        if self.character_recovery:
+            from . import pdf_recovery
+            config["recovery"] = {
+                "engine": pdf_recovery.ENGINE,
+                "policy": pdf_recovery.POLICY_VERSION,
+                "schema_version": pdf_recovery.SCHEMA_VERSION,
+                "resolver_version": pdf_recovery.RESOLVER_VERSION,
+                "embedded_parser_version": pdf_recovery.EMBEDDED_PARSER_VERSION,
+                "supported_maps": list(pdf_recovery.SUPPORTED_MAPS),
+                "dependencies": {"fonttools": None},
+                "limits": pdf_recovery.limits(),
+            }
+        if repair_context is not None:
+            config["source_repair"] = {
+                "policy_version": repair_context["receipt"]["policy_version"],
+                "receipt_sha256": repair_context["receipt_sha256"],
+                "receipt": repair_context["receipt"],
+            }
         return canonical_sha256(config)
 
     def extract(self, source) -> ExtractionResult:
+        repair_context = None
+        try:
+            repair_context = _source_repair_context(source)
+        except ContractError as exc:
+            return _failure("PDF_REPAIR_INVALID",
+                            "PDF repair lineage is invalid",
+                            {"reason": exc.code}, stage="source")
+        except Exception:
+            return _failure("PDF_REPAIR_INVALID",
+                            "PDF repair lineage is invalid", stage="source")
+        repair_diag = _repair_diagnostic(repair_context)
+
+        def fail(code, message, details=None, stage="extract"):
+            result = _failure(code, message, details, stage)
+            if repair_diag is None:
+                return result
+            return ExtractionResult(result.state, result.document,
+                                    (repair_diag,) + result.diagnostics)
+
         record = source.record
         if record.document_id is None:
-            return _failure("DOCUMENT_ID_REQUIRED",
-                            "Source requires a document ID", stage="source")
+            return fail("DOCUMENT_ID_REQUIRED",
+                        "Source requires a document ID", stage="source")
         raw = source.content
         if len(raw) > self.max_bytes:
-            return _failure(
+            return fail(
                 "DOCUMENT_TOO_LARGE",
                 "PDF exceeds configured byte limit",
                 {"max_bytes": self.max_bytes, "size_bytes": len(raw)},
             )
         if not raw.startswith(b"%PDF-"):
-            return _failure("FORMAT_MISMATCH",
-                            "Input does not have a PDF signature")
+            return fail("FORMAT_MISMATCH",
+                        "Input does not have a PDF signature")
         try:
             import pypdf
             from pypdf.errors import DependencyError, LimitReachedError
             from pypdf.generic import DictionaryObject, NullObject
         except ModuleNotFoundError:
-            return _failure("DEPENDENCY_MISSING",
-                            "pypdf is required for PDF extraction")
+            return fail("DEPENDENCY_MISSING",
+                        "pypdf is required for PDF extraction")
         try:
             with pypdf.apply_configuration(
                     **_limits(self.max_pages, self.max_stream_bytes)):
@@ -451,13 +539,13 @@ class PdfExtractor:
                 )
                 try:
                     if reader.is_encrypted:
-                        return _failure(
+                        return fail(
                             "DOCUMENT_ENCRYPTED",
                             "Encrypted or password-protected PDF is rejected",
                         )
                     total_pages = reader.get_num_pages()
                     if total_pages > self.max_pages:
-                        return _failure(
+                        return fail(
                             "RESOURCE_LIMIT",
                             "PDF exceeds the configured page limit",
                             {"max_pages": self.max_pages,
@@ -467,11 +555,12 @@ class PdfExtractor:
                         reader, source, pypdf.__version__, total_pages,
                         pypdf, DictionaryObject, NullObject,
                         LimitReachedError, DependencyError,
+                        repair_context=repair_context,
                     )
                 finally:
                     reader.close()
         except PdfInspectionError as exc:
-            return _failure(exc.code, exc.message)
+            return fail(exc.code, exc.message)
         except Exception as exc:  # noqa: BLE001 - frontera de parser no confiable
             code = _error_code(exc, LimitReachedError, DependencyError)
             message = {
@@ -479,14 +568,26 @@ class PdfExtractor:
                 "DEPENDENCY_MISSING": "PDF parser dependency is unavailable",
                 "DOCUMENT_CORRUPTED": "PDF structure could not be parsed",
             }[code]
-            return _failure(code, message)
+            return fail(code, message)
 
     def _extract_reader(self, reader, source, engine_version: str,
                         total_pages: int, pypdf, DictionaryObject, NullObject,
-                        LimitReachedError, DependencyError) -> ExtractionResult:
+                        LimitReachedError, DependencyError,
+                        *, repair_context=None) -> ExtractionResult:
         record = source.record
+        repair_diag = _repair_diagnostic(repair_context)
+        source_repair_lineage = (repair_context["lineage"]
+                                 if repair_context is not None else None)
+
+        def fail(code, message, details=None):
+            result = _failure(code, message, details)
+            if repair_diag is None:
+                return result
+            return ExtractionResult(result.state, result.document,
+                                    (repair_diag,) + result.diagnostics)
+
         if total_pages == 0:
-            return _failure(
+            return fail(
                 "PDF_NO_TEXT_LAYER",
                 "PDF has no pages with extractable text",
                 {"total_pages": 0},
@@ -501,9 +602,20 @@ class PdfExtractor:
         fallback_reports: list[dict[str, object]] = []
         inspector = None
         character_uncertain_pages = 0
+        recovery_module = None
+        recovery_resolver = None
+        recovery_page_records: list[dict[str, object]] = []
         if self.character_diagnostics:
             from .pdf_characters import CharacterInspector
             inspector = CharacterInspector(
+                max_stream_bytes=self.max_stream_bytes,
+                max_output_chars=self.max_output_chars,
+                collect_recovery=self.character_recovery,
+            )
+        if self.character_recovery:
+            from . import pdf_recovery as recovery_module
+            from .pdf_recovery import PDFCharacterResolver
+            recovery_resolver = PDFCharacterResolver(
                 max_stream_bytes=self.max_stream_bytes,
                 max_output_chars=self.max_output_chars,
             )
@@ -527,7 +639,7 @@ class PdfExtractor:
             text = extracted if isinstance(extracted, str) else ""
             if (len(text) > self.max_output_chars
                     or total_chars + len(text) > self.max_output_chars):
-                return _failure(
+                return fail(
                     "RESOURCE_LIMIT",
                     "PDF exceeds configured output character limit",
                     {"max_output_chars": self.max_output_chars,
@@ -541,9 +653,13 @@ class PdfExtractor:
             abstain_code = "PDF_FALLBACK_ABSTAINED"
             abstain_message = "PDF fallback cannot select page text safely"
             abstain_details: dict[str, object] | None = None
+            fallback_clean_texts: tuple[str, ...] = ()
             if self.fallback_backends:
                 from .pdf_backends import PageAttempt, attempt
                 from .pdf_selection import choose, signals, suspicious
+                if (stripped and extraction_error is None
+                        and not suspicious(stripped)):
+                    fallback_clean_texts = (stripped,)
                 trigger = ("comparison" if self.compare_pages else
                            "primary_failed" if extraction_error else
                            "empty" if not stripped else
@@ -570,6 +686,11 @@ class PdfExtractor:
                                 page=page_number,
                                 max_chars=self.max_output_chars)
                         for name in self.fallback_backends
+                    )
+                    fallback_clean_texts = tuple(
+                        item.text.strip() for item in (primary, *alternatives)
+                        if item.status == "text" and item.text.strip()
+                        and not suspicious(item.text)
                     )
                     choice = choose(primary, alternatives)
                     fallback_reports.append({
@@ -607,12 +728,53 @@ class PdfExtractor:
                     text=stripped if extraction_error is None else "",
                     candidate=char_candidate,
                 )
+            page_recovery_evidence = None
+            if (self.character_recovery and inspector is not None
+                    and page_char_report is not None):
+                page_recovery_evidence = inspector.pop_page_evidence(
+                    page_number)
+            recovery_candidate = None
+            recovered_meta: dict[str, object] | None = None
+            if (self.character_recovery and not extraction_error
+                    and page_char_report is not None
+                    and recovery_resolver is not None):
+                needs_recovery = bool(
+                    page_char_report.get("material_loss")
+                    or (not stripped and int(
+                        page_char_report.get("text_operators", 0)) > 0)
+                )
+                if needs_recovery:
+                    recovery_candidate = recovery_resolver.recover_page(
+                        page_recovery_evidence, page_char_report,
+                        candidate_text=stripped,
+                        competing_clean_texts=fallback_clean_texts,
+                        candidate_engine=selected_engine,
+                        candidate_version=selected_version,
+                    )
+                    recovery_page_records.append(
+                        recovery_candidate.report())
+                    if (recovery_candidate.status == "recovered"
+                            and recovery_candidate.text):
+                        stripped = recovery_candidate.text
+                        abstained = False
+                        abstain_reason = None
+                        assert recovery_module is not None
+                        recovered_meta = {
+                            "engine": recovery_module.ENGINE,
+                            "engine_version": recovery_module.RESOLVER_VERSION,
+                            "policy_version": recovery_module.POLICY_VERSION,
+                            "source_engine": selected_engine,
+                            "source_engine_version": selected_version,
+                            "maps": list(recovery_candidate.maps),
+                            "evidence_sha256":
+                                recovery_candidate.evidence_sha256,
+                        }
             if extraction_error is not None:
                 counts["failed"] += 1
                 reason = extraction_error
                 blocks.append(_partial_page_block(
                     record, locator, page_number, "failed", reason, None,
-                    engine_version, rotation,
+                    engine_version, rotation, source_repair_lineage,
                 ))
                 page_diagnostics.append(Diagnostic(
                     "PDF_PAGE_EXTRACTION_FAILED",
@@ -627,11 +789,16 @@ class PdfExtractor:
             usable = bool(stripped) and any(
                 not _unusable_char(char) for char in stripped
             )
-            if (usable and page_char_report is not None
+            if (usable and recovered_meta is None
+                    and page_char_report is not None
                     and page_char_report.get("material_loss")):
                 usable = False
                 abstained = True
                 char_reason = page_char_report.get("reason")
+                if (recovery_candidate is not None
+                        and recovery_candidate.status == "abstained"
+                        and recovery_candidate.reason):
+                    char_reason = recovery_candidate.reason
                 abstain_reason = (
                     str(char_reason) if char_reason else
                     "character_mapping_uncertain"
@@ -651,11 +818,14 @@ class PdfExtractor:
                         if item.get("material_loss")
                     ],
                 }
+                if recovery_candidate is not None:
+                    abstain_details["recovery_reason"] = (
+                        recovery_candidate.reason)
                 character_uncertain_pages += 1
                 stripped = ""
             if usable:
                 if total_chars + len(stripped) > self.max_output_chars:
-                    return _failure(
+                    return fail(
                         "RESOURCE_LIMIT",
                         "PDF exceeds configured output character limit",
                         {"max_output_chars": self.max_output_chars,
@@ -666,15 +836,26 @@ class PdfExtractor:
                 texts[page_number] = stripped
                 blocks.append(_page_block(
                     record, locator, page_number, stripped, selected_version,
-                    rotation, selected_engine,
+                    rotation, selected_engine, recovered_meta,
+                    source_repair_lineage,
                 ))
-                pages.append({
+                page_record: dict[str, object] = {
                     "page": page_number, "status": "text",
                     "characters": len(stripped), "has_images": None,
                     "rotation": rotation, "reason": None,
                     **({"engine": selected_engine} if self.fallback_backends
                        else {}),
-                })
+                }
+                if recovered_meta is not None:
+                    page_record["recovered"] = True
+                    page_record["recovery"] = {
+                        "policy_version": recovered_meta["policy_version"],
+                        "resolver_version": recovered_meta["engine_version"],
+                        "maps": recovered_meta["maps"],
+                        "evidence_sha256":
+                            recovered_meta["evidence_sha256"],
+                    }
+                pages.append(page_record)
                 continue
 
             if abstained:
@@ -682,6 +863,7 @@ class PdfExtractor:
                 blocks.append(_partial_page_block(
                     record, locator, page_number, "uncertain",
                     abstain_reason, None, engine_version, rotation,
+                    source_repair_lineage,
                 ))
                 page_diagnostics.append(Diagnostic(
                     abstain_code, abstain_message, Severity.WARNING,
@@ -747,7 +929,7 @@ class PdfExtractor:
             if status != "empty":
                 blocks.append(_partial_page_block(
                     record, locator, page_number, status, reason, has_images,
-                    engine_version, rotation,
+                    engine_version, rotation, source_repair_lineage,
                 ))
             page_diagnostics.append(Diagnostic(
                 code, message, severity, "extract", locator=locator,
@@ -769,8 +951,13 @@ class PdfExtractor:
         material_missing = (counts["image_only"] + counts["vector_only"]
                             + counts["uncertain"] + counts["failed"])
         character_report = inspector.report() if inspector is not None else None
+        recovery_report = None
+        if recovery_module is not None:
+            recovery_report = recovery_module.build_recovery_report(
+                recovery_page_records)
         coverage = {
-            "schema_version": ("1.2" if self.character_diagnostics else
+            "schema_version": ("1.3" if self.character_recovery else
+                               "1.2" if self.character_diagnostics else
                                "1.1" if self.fallback_backends
                                else PDF_COVERAGE_SCHEMA_VERSION),
             "engine": PDF_ENGINE,
@@ -806,9 +993,41 @@ class PdfExtractor:
                 "truncated": summary["truncated"],
                 "limit_reached": summary["limit_reached"],
             }
-            severity = (Severity.WARNING
-                        if summary["pages_with_material_loss"]
-                        or summary["limit_reached"] else Severity.INFO)
+            if recovery_report is not None:
+                recovered_pages = {
+                    int(item["page"]) for item in recovery_page_records
+                    if item.get("status") == "recovered"
+                    and isinstance(item.get("page"), int)
+                }
+                unresolved_material = sum(
+                    1 for page in character_report.get("pages", [])
+                    if page.get("material_loss")
+                    and page.get("page") not in recovered_pages
+                )
+                coverage["characters"]["pages_recovered"] = int(
+                    recovery_report["summary"]["pages_recovered"])
+                coverage["characters"][
+                    "pages_with_unresolved_material_loss"
+                ] = unresolved_material
+                coverage["recovery"] = {
+                    "schema_version": recovery_report["schema_version"],
+                    "policy_version": recovery_report["policy_version"],
+                    "resolver_version": recovery_report["resolver_version"],
+                    "embedded_parser_version": recovery_report[
+                        "embedded_parser_version"],
+                    "supported_maps": recovery_report["supported_maps"],
+                    "dependencies": recovery_report["dependencies"],
+                    "limits": recovery_report["limits"],
+                    "summary": recovery_report["summary"],
+                }
+                severity_warning = bool(
+                    unresolved_material or summary["limit_reached"])
+            else:
+                severity_warning = bool(
+                    summary["pages_with_material_loss"]
+                    or summary["limit_reached"])
+            severity = (Severity.WARNING if severity_warning
+                        else Severity.INFO)
             character_diagnostics.append(Diagnostic(
                 "PDF_CHARACTER_DIAGNOSTICS",
                 "PDF character mapping diagnostics recorded",
@@ -826,6 +1045,20 @@ class PdfExtractor:
                         "truncated": summary["truncated"],
                     },
                 ))
+            if recovery_report is not None:
+                recovery_summary = recovery_report["summary"]
+                recovery_severity = (
+                    Severity.WARNING
+                    if recovery_summary["pages_abstained"]
+                    or recovery_summary["limit_reached"]
+                    else Severity.INFO
+                )
+                character_diagnostics.append(Diagnostic(
+                    "PDF_CHARACTER_RECOVERY",
+                    "PDF deterministic character recovery evaluated",
+                    recovery_severity, "extract",
+                    details={"recovery": recovery_report},
+                ))
         if counts["text"] == 0:
             if counts["failed"] == total_pages:
                 code = "DOCUMENT_CORRUPTED"
@@ -839,7 +1072,8 @@ class PdfExtractor:
             diagnostics = (Diagnostic(
                 code, message, Severity.ERROR, "extract",
                 details={"coverage": coverage},
-            ), *character_diagnostics, *page_diagnostics)
+            ), *((repair_diag,) if repair_diag is not None else ()),
+                *character_diagnostics, *page_diagnostics)
             return ExtractionResult(ExtractionState.FAILED,
                                     diagnostics=diagnostics)
 
@@ -851,6 +1085,8 @@ class PdfExtractor:
             "extract",
             details={"coverage": coverage},
         )]
+        if repair_diag is not None:
+            diagnostics_list.append(repair_diag)
         diagnostics_list.extend(character_diagnostics)
         diagnostics_list.extend(page_diagnostics)
         if partial:
@@ -871,7 +1107,7 @@ class PdfExtractor:
         diagnostics = tuple(diagnostics_list)
         blocks_tuple = tuple(blocks)
         digest = derived_digest(blocks_tuple)
-        config = self._configuration(engine_version)
+        config = self._configuration(engine_version, repair_context)
         revision_id = "r-" + canonical_sha256({
             "project": record.project_id,
             "source_id": record.source_id,

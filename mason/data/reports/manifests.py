@@ -371,6 +371,8 @@ def verify_document_ir_manifest(path: str | Path, storage_root: str | Path) -> D
         document = store.read(entry.snapshot)
         if cannot_verify(entry.snapshot, document):
             fail("SNAPSHOT_HASH_MISMATCH", "snapshot does not match manifest reference")
+        from mason.data.extractors.pdf_repair import validate_document_repair
+        validate_document_repair(document)
     partial = sum(1 for entry in manifest.documents if entry.snapshot.partial)
     if manifest.complete and partial:
         fail("INVALID_MANIFEST", "complete document_ir manifest cannot include partial snapshots")

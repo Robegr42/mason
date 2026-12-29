@@ -57,6 +57,23 @@ disparadores ni la selección de CORPUS-13 y, con ambos activos,
 `PDF_COVERAGE` usa esquema `1.2`. Detalles en
 [pdf-characters.md](pdf-characters.md).
 
+## Integración con recuperación determinista (CORPUS-15)
+
+Con `character_recovery: true` (que exige `character_diagnostics: true`), el
+resolver de CORPUS-15 se ejecuta después de la selección de fallback solo
+ante pérdida material o candidato vacío con operadores de texto. El bloque
+recuperado conserva el motor/versión originales del candidato seleccionado y
+añade `recovery.source_engine`/`source_engine_version`; `PDF_COVERAGE` 1.3
+mantiene `fallback.attempted_pages` y añade el resumen `recovery`. Si existe
+cualquier candidato limpio competidor divergente del texto reconstruido, la
+página se abstiene (`competing_candidate_divergence` o
+`candidate_divergence_unexplained`) en vez de mezclar motores. Ver
+[pdf-recovery.md](pdf-recovery.md).
+
+Si CORPUS-16 repara estructuralmente el PDF, `pypdf` y los motores de fallback
+reciben la copia reparada exacta y la procedencia del bloque conserva el
+linaje `source_repair`; ver [pdf-repair.md](pdf-repair.md).
+
 ## Límites y decisiones
 
 La comparación es léxica y conservadora. Diferencias de orden, contenido o

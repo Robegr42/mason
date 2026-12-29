@@ -187,13 +187,43 @@ def _normalization_summary(report: NormalizationReport | None) -> dict[str, obje
     }
 
 
+def _recovered_page_signals(document: Document) -> dict[int, Mapping[str, object]]:
+    """Return post-recovery signal metadata for recovered PDF pages only."""
+    recovered: dict[int, Mapping[str, object]] = {}
+    for item in document.diagnostics:
+        if item.code != "PDF_CHARACTER_RECOVERY":
+            continue
+        recovery = item.details.get("recovery")
+        if not isinstance(recovery, Mapping):
+            continue
+        if recovery.get("policy_version") != "pdf-recovery-1":
+            continue
+        pages = recovery.get("pages")
+        if not isinstance(pages, (list, tuple)):
+            continue
+        for page in pages:
+            if not isinstance(page, Mapping):
+                continue
+            if page.get("status") != "recovered":
+                continue
+            page_number = page.get("page")
+            signals = page.get("signals")
+            if (type(page_number) is int and page_number > 0
+                    and isinstance(signals, Mapping)):
+                recovered[page_number] = signals
+    return recovered
+
+
 def _confirmed_literal_cid_markers(document: Document) -> int:
     """Count CID patterns backed by the optional CORPUS-14 PDF diagnostic.
 
     Without an explicit character-diagnostics report the historical lexical
     blocker remains unchanged.  A report can only waive markers it correlates
-    as literal source text (never extractor artifacts).
+    as literal source text (never extractor artifacts).  For pages recovered by
+    CORPUS-15, the post-recovery signal summary replaces the pre-recovery
+    candidate comparison after the recovery diagnostic was validated.
     """
+    recovered_signals = _recovered_page_signals(document)
     confirmed = 0
     for item in document.diagnostics:
         if item.code != "PDF_CHARACTER_DIAGNOSTICS":
@@ -207,7 +237,12 @@ def _confirmed_literal_cid_markers(document: Document) -> int:
         for page in pages:
             if not isinstance(page, Mapping):
                 return 0
-            signals = page.get("signals")
+            page_number = page.get("page")
+            signals = (recovered_signals.get(page_number)
+                       if type(page_number) is int
+                       else page.get("signals"))
+            if not isinstance(signals, Mapping):
+                signals = page.get("signals")
             if not isinstance(signals, Mapping):
                 continue
             correlations = signals.get("correlations")

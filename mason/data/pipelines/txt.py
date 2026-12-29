@@ -28,6 +28,8 @@ from mason.data.extractors import (DocxExtractor, EpubExtractor, Fb2Extractor,
                                    PlaintextExtractor, RecordsExtractor,
                                    XhtmlExtractor, XmlExtractor)
 from mason.data.extractors.archive import ArchiveLimits
+from mason.data.extractors.pdf_repair import (DerivedSource, repair_diagnostic_details,
+                                              repair_limits_for, repair_pdf)
 from mason.data.ingestion import InventoryEntry, InventoryRequest, dispatch, inventory
 from mason.data.normalization import normalize_document
 from mason.data.quality import evaluate_quality
@@ -345,22 +347,22 @@ def _process_entry(
         diag = _diag("SOURCE_RECORD_MISSING", "No explicit SourceRecord for this path",
                      Severity.ERROR, "source")
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     if record.project_id != config.project.id:
         diag = _diag("SOURCE_PROJECT_MISMATCH", "SourceRecord belongs to another project",
                      Severity.ERROR, "source")
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     if entry.sha256 is None or record.source_sha256 != entry.sha256:
         diag = _diag("SOURCE_HASH_MISMATCH", "SourceRecord digest differs from inventory",
                      Severity.ERROR, "source")
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     if record.document_id is None:
         diag = _diag("DOCUMENT_ID_REQUIRED", "SourceRecord requires document_id",
                      Severity.ERROR, "source")
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     if record.status is not SourceStatus.ACCEPTED:
         code = {SourceStatus.REJECTED: "SOURCE_REJECTED",
                 SourceStatus.UNAVAILABLE: "SOURCE_UNAVAILABLE"}.get(
@@ -369,7 +371,7 @@ def _process_entry(
                      Severity.ERROR, "source",
                      {"status": record.status.value})
         return _report_entry(entry.path, "rejected", code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     requested_format = _requested_format(entry)
     expected_inventory_format = (
         "zip" if requested_format in {"epub", "docx", "odt"}
@@ -380,7 +382,7 @@ def _process_entry(
         diag = _diag("UNSUPPORTED_FORMAT", "Pipeline source format is unsupported",
                      Severity.ERROR, "extraction", {"format": entry.format or "unknown"})
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     if requested_format not in config.extraction.formats:
         diag = _diag(
             "UNSUPPORTED_FORMAT",
@@ -390,7 +392,7 @@ def _process_entry(
              "enabled": list(config.extraction.formats)},
         )
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
 
     try:
         content = _read_source_bytes(config.knowledge_source.path, entry.path,
@@ -398,39 +400,89 @@ def _process_entry(
     except _ReadError as exc:
         diag = _diag(exc.code, exc.message, Severity.ERROR, "ingestion")
         return _report_entry(entry.path, "error", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     if sha256_bytes(content) != entry.sha256:
         diag = _diag("FILE_CHANGED", "Source bytes differ from inventory digest",
                      Severity.ERROR, "ingestion")
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     try:
         source = Source(record, content)
     except ContractError as exc:
         diag = _diag("SOURCE_HASH_MISMATCH", f"Cannot bind source bytes: {exc.message}",
                      Severity.ERROR, "source")
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
+    dispatch_source = source
+    if entry.state == "repair_pending":
+        if requested_format != "pdf" or not config.extraction.pdf.repair:
+            diag = _diag("PDF_REPAIR_ERROR",
+                         "Repair is not enabled for this entry",
+                         Severity.ERROR, "repair",
+                         {"reason": "not_enabled"})
+            return _report_entry(entry.path, "rejected", "DOCUMENT_CORRUPTED",
+                                 entry.state, entry.format,
+                                 list(entry.diagnostics) + [diag]), None
+        try:
+            outcome = repair_pdf(
+                content, initial_code="DOCUMENT_CORRUPTED",
+                limits=repair_limits_for(
+                    max_bytes=config.extraction.max_bytes,
+                    max_file_bytes=config.ingestion.max_file_bytes,
+                    max_pages=config.extraction.pdf.max_pages,
+                    max_stream_bytes=config.extraction.pdf.max_stream_bytes,
+                ),
+            )
+        except Exception:
+            diag = _diag("PDF_REPAIR_ERROR",
+                         "PDF structural repair failed unexpectedly",
+                         Severity.ERROR, "repair",
+                         {"reason": "internal_error"})
+            return _report_entry(entry.path, "rejected", "DOCUMENT_CORRUPTED",
+                                 entry.state, entry.format,
+                                 list(entry.diagnostics) + [diag]), None
+        details = repair_diagnostic_details(outcome.receipt,
+                                            outcome.receipt_sha256)
+        repair_diag = _diag(
+            "PDF_STRUCTURAL_REPAIR",
+            ("PDF structural repair produced a verified derived copy"
+             if outcome.repaired else
+             "PDF structural repair abstained without changing the source"),
+            Severity.INFO if outcome.repaired else Severity.WARNING,
+            "repair", details=details,
+        )
+        if not outcome.repaired or outcome.content is None:
+            diagnostics = list(entry.diagnostics) + [repair_diag]
+            return _report_entry(entry.path, "rejected", "DOCUMENT_CORRUPTED",
+                                 entry.state, entry.format, diagnostics), None
+        dispatch_source = DerivedSource(
+            source, outcome.content,
+            {"kind": "pdf_repair", "receipt": outcome.receipt,
+             "receipt_sha256": outcome.receipt_sha256},
+        )
+
     try:
         if requested_format in {"markdown", "html", "xhtml", "epub", "docx",
                                 "odt", "pdf", "fb2", "xml", "json", "jsonl",
                                 "csv", "tsv"}:
-            extraction = dispatch(entry, registry, requested_format, source,
+            extraction = dispatch(entry, registry, requested_format,
+                                  dispatch_source,
                                   fmt=requested_format).result
         else:
-            extraction = dispatch(entry, registry, "plaintext", source).result
+            extraction = dispatch(entry, registry, "plaintext",
+                                  dispatch_source).result
     except (ContractError, ValueError) as exc:
         message = getattr(exc, "message", str(exc))
         diag = _diag("EXTRACTION_ERROR", f"Cannot dispatch extraction: {message}",
                      Severity.ERROR, "extraction")
         return _report_entry(entry.path, "error", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     except Exception as exc:
         diag = _diag("EXTRACTION_ERROR", "Extractor raised an unexpected error",
                      Severity.ERROR, "extraction",
                      {"error_type": type(exc).__name__})
         return _report_entry(entry.path, "error", diag.code, entry.state,
-                             entry.format, [diag]), None
+                             entry.format, list(entry.diagnostics) + [diag]), None
     diagnostics = list(entry.diagnostics) + list(extraction.diagnostics)
     if extraction.state is ExtractionState.FAILED:
         if extraction.diagnostics:
@@ -606,6 +658,7 @@ def run_pipeline(
             max_xml_depth=config.ingestion.max_xml_depth,
             max_pdf_pages=config.extraction.pdf.max_pages,
             max_pdf_stream_bytes=config.extraction.pdf.max_stream_bytes,
+            pdf_repair=config.extraction.pdf.repair,
             symlinks="reject",
         ))
     except OSError as exc:
@@ -672,6 +725,7 @@ def run_pipeline(
         compare_pages=pdf_cfg.compare_pages,
         max_fallback_pages=pdf_cfg.max_fallback_pages,
         character_diagnostics=pdf_cfg.character_diagnostics,
+        character_recovery=pdf_cfg.character_recovery,
     ))
     registry.register(Fb2Extractor(
         xml_limits, max_nodes=xml_cfg.max_nodes,

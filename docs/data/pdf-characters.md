@@ -5,8 +5,8 @@ CMaps, `ToUnicode`, `CIDSystemInfo`, `CIDToGIDMap`, descriptores y
 `ActualText` en PDF ya parseados por `pypdf`. El objetivo es **diagnosticar
 y conservar evidencia**, no recuperar ni reescribir caracteres. No hay OCR,
 renderizado, red, descarga de CMaps o fuentes, modelos ni sustitución
-especulativa de Unicode. La recuperación determinista con fuentes embebidas
-y `fontTools` corresponde a CORPUS-15.
+especulativa de Unicode. La recuperación determinista opt-in se añadió en
+CORPUS-15; su contrato está en [pdf-recovery.md](pdf-recovery.md).
 
 Sin activar la opción, las revisiones, digests, diagnósticos y cobertura de
 CORPUS-12/CORPUS-13 permanecen sin cambios.
@@ -298,11 +298,28 @@ comprueban `git diff --check` e importación ligera de `mason.data` y
 `mason.data.extractors.pdf_characters` sin cargar `pypdf`. No se ejecutaron
 modelos, OCR, renderizado, red ni la suite constitucional completa.
 
+## Integración con recuperación determinista (CORPUS-15)
+
+`character_recovery: true` exige `character_diagnostics: true` y activa el
+resolver descrito en [pdf-recovery.md](pdf-recovery.md). El informe
+`PDF_CHARACTER_DIAGNOSTICS` y su esquema público sin texto se conservan; el
+inspector expone además, solo en memoria, la secuencia ordenada de códigos y
+fuentes al resolver, que decide `recovered` o `abstained`. La revisión añade
+`PDF_CHARACTER_RECOVERY` y `PDF_COVERAGE` 1.3 con el resumen de recuperación,
+mantiene `PDF_CHARACTER_DIAGNOSTICS` con la evidencia original y actualiza la
+severidad de calidad cuando todas las pérdidas materiales se resuelven de
+forma verificable. Sin activar la recuperación, este contrato permanece
+idéntico. Al activar la captura de recuperación, la lectura de `NumberObject`
+en `/Differences` permite que las diferencias de fuentes simples se
+resuelvan en lugar de marcarse inválidas.
+
 ## Límites y decisiones abiertas
 
-- No hay recuperación ni inversión de CMap, nombre de glifo o cmap embebido;
-  CORPUS-15 decide qué correspondencias puede aplicar con evidencia
-  verificable. Tampoco se aplican reemplazos de texto ni se modifica el PDF.
+- CORPUS-14 no recupera por sí solo ni invierte CMap, nombres de glifo o cmap
+  embebido; CORPUS-15 aplica solo correspondencias verificables con
+  `ToUnicode`, `ActualText`, codificación simple/`Differences` o TrueType
+  embebido acotado. La reparación estructural y las familias no soportadas
+  siguen fuera de alcance y el PDF nunca se modifica.
 - Los CMaps predefinidos no incrustados y `usecmap` externo no se descargan ni
   resuelven; se registran como `unknown` salvo que la evidencia local cubra
   todos los códigos observados. Form XObjects y anotaciones no se recorren en

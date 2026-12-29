@@ -328,6 +328,8 @@ class PdfExtractionConfig:
     compare_pages: bool = False
     max_fallback_pages: int = 25
     character_diagnostics: bool = False
+    character_recovery: bool = False
+    repair: bool = False
 
     def __post_init__(self) -> None:
         if (type(self.fallback_backends) is not tuple
@@ -336,8 +338,14 @@ class PdfExtractionConfig:
                        for name in self.fallback_backends)
                 or type(self.compare_pages) is not bool
                 or type(self.character_diagnostics) is not bool
+                or type(self.character_recovery) is not bool
+                or type(self.repair) is not bool
                 or (self.compare_pages and not self.fallback_backends)):
             _error("CONFIG_INVALID", "invalid PDF fallback settings", "pdf")
+        if self.character_recovery and not self.character_diagnostics:
+            _error("CONFIG_INVALID",
+                   "pdf character_recovery requires character_diagnostics",
+                   "pdf.character_recovery")
         if type(self.max_fallback_pages) is not int or self.max_fallback_pages < 1:
             _error("CONFIG_INVALID", "max_fallback_pages must be positive",
                    "pdf.max_fallback_pages")
@@ -541,6 +549,10 @@ class PipelineConfig:
                 extraction["pdf"]["max_fallback_pages"] = pp.max_fallback_pages
             if pp.character_diagnostics:
                 extraction["pdf"]["character_diagnostics"] = True
+            if pp.character_recovery:
+                extraction["pdf"]["character_recovery"] = True
+            if pp.repair:
+                extraction["pdf"]["repair"] = True
         return {
             "schema_version": self.schema_version,
             "project": {
@@ -816,7 +828,8 @@ def _parse_extraction(value: object) -> ExtractionConfig:
         pdf_data = _mapping(data["pdf"], "data_curation.extraction.pdf")
         _fields(pdf_data, {"max_pages", "max_stream_bytes", "max_output_chars",
                            "fallback_backends", "compare_pages",
-                           "max_fallback_pages", "character_diagnostics"},
+                           "max_fallback_pages", "character_diagnostics",
+                           "character_recovery", "repair"},
                 "data_curation.extraction.pdf")
         defaults = PdfExtractionConfig()
         fallback_value = pdf_data.get("fallback_backends", [])
@@ -840,6 +853,8 @@ def _parse_extraction(value: object) -> ExtractionConfig:
                              defaults.max_fallback_pages),
                 "pdf.max_fallback_pages"),
             character_diagnostics=pdf_data.get("character_diagnostics", False),
+            character_recovery=pdf_data.get("character_recovery", False),
+            repair=pdf_data.get("repair", False),
         )
     return ExtractionConfig(regional, max_bytes, repair, expected, partial,
                             formats, markdown, html, records, xml, pdf)

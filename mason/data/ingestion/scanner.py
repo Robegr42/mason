@@ -33,11 +33,14 @@ class InventoryRequest:
     symlinks: str = 'reject'
     max_pdf_pages: int = 1000
     max_pdf_stream_bytes: int = 16 * 1024 * 1024
+    pdf_repair: bool = False
 
     def __post_init__(self):
         for name in ('max_file_bytes', 'max_total_bytes', 'max_zip_entries', 'max_zip_compressed', 'max_zip_uncompressed', 'max_zip_ratio', 'max_xml_bytes', 'max_xml_depth', 'max_pdf_pages', 'max_pdf_stream_bytes'):
             if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
                 raise ValueError(f'{name} must be a positive integer')
+        if type(self.pdf_repair) is not bool:
+            raise ValueError('pdf_repair must be bool')
         if self.symlinks != 'reject':
             raise ValueError('only reject symlink policy is supported')
         if not self.include or any(not isinstance(x, str) or not x for x in (*self.include, *self.exclude)):
@@ -312,6 +315,24 @@ def inventory(request: InventoryRequest) -> tuple[InventoryEntry, ...]:
                             code = str(exc) if recognized else 'DOCUMENT_CORRUPTED'
                         else:
                             code = str(exc) if recognized else 'XML_INVALID'
+                        if fmt == 'pdf':
+                            try:
+                                final = os.fstat(stream.fileno())
+                            except OSError:
+                                entries.append(_reject(path, 'FILE_UNREADABLE',
+                                    'Cannot verify file after failed preflight',
+                                    format=fmt, sha256=sha, size=size))
+                                continue
+                            if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                                    final.st_size, final.st_mtime_ns, final.st_ctime_ns):
+                                entries.append(_reject(path, 'FILE_CHANGED',
+                                    'File changed during preflight', size=size))
+                                continue
+                            if code == 'DOCUMENT_CORRUPTED' and request.pdf_repair:
+                                entries.append(InventoryEntry(
+                                    path, 'repair_pending', 'pdf', sha, size,
+                                    diagnostics=_diag(code, 'Preflight failed')))
+                                continue
                         entries.append(_reject(path, code, 'Preflight failed', format=fmt, sha256=sha, size=size))
                         continue
                     final = os.fstat(stream.fileno())
@@ -343,8 +364,20 @@ def inventory(request: InventoryRequest) -> tuple[InventoryEntry, ...]:
 
 def dispatch(entry: InventoryEntry, registry: ExtractorRegistry, name: str, source: Source,
              *, fmt: str | None = None):
-    """Entrega explícita de bytes ya autorizados solo para el representante admisible."""
-    if entry.state != 'admissible' or entry.sha256 != source.record.source_sha256:
-        raise ValueError('entry is not admissible or source hash differs')
+    """Entrega explícita de bytes autorizados o derivados con linaje verificado."""
     selected_format = entry.format if fmt is None else fmt
+    if entry.state == 'admissible':
+        if not isinstance(source, Source) or entry.sha256 != source.record.source_sha256:
+            raise ValueError('entry is not admissible or source hash differs')
+    elif entry.state == 'repair_pending':
+        from ..extractors.pdf_repair import DerivedSource, validate_repair_lineage
+        if (selected_format != 'pdf' or entry.sha256 is None
+                or not isinstance(source, DerivedSource)):
+            raise ValueError('repair_pending entry requires derived PDF source')
+        if entry.sha256 != source.record.source_sha256:
+            raise ValueError('repair_pending source hash differs from inventory')
+        validate_repair_lineage(source.record.source_sha256, source.content,
+                                source.derivation)
+    else:
+        raise ValueError('entry is not admissible or repair_pending')
     return DispatchResult(entry.path, 'sent', registry.extract(name, selected_format, source))

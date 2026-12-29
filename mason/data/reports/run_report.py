@@ -53,7 +53,8 @@ def validate_report_entry(value: object) -> dict:
     if status not in STATUS_VALUES:
         fail("INVALID_MANIFEST", "unknown document status")
     inventory_state = data["inventory_state"]
-    if inventory_state not in {"admissible", "alias", "rejected", "omitted"}:
+    if inventory_state not in {"admissible", "repair_pending", "alias",
+                               "rejected", "omitted"}:
         fail("INVALID_MANIFEST", "unknown inventory state")
     if inventory_state == "omitted" and status != "omitted":
         fail("INVALID_MANIFEST", "omitted entry has inconsistent status")
@@ -61,7 +62,8 @@ def validate_report_entry(value: object) -> dict:
         fail("INVALID_MANIFEST", "alias entry has inconsistent status")
     if inventory_state == "rejected" and status != "rejected":
         fail("INVALID_MANIFEST", "rejected inventory entry has inconsistent status")
-    if inventory_state == "admissible" and status not in {"accepted", "not_assigned", "rejected", "error"}:
+    if inventory_state in {"admissible", "repair_pending"} and status not in {
+            "accepted", "not_assigned", "rejected", "error"}:
         fail("INVALID_MANIFEST", "admissible entry has inconsistent status")
     reason = data["reason_code"]
     if reason is not None:
@@ -468,6 +470,39 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
         actual = tuple(entry[name] for name in SNAPSHOT_FIELDS)
         if actual != expected:
             fail("INVALID_MANIFEST", "report entry differs from document_ir snapshot")
+    repair_paths = [entry["path"] for entry in entries
+                    if any(diag.get("code") == "PDF_STRUCTURAL_REPAIR"
+                           for diag in entry["diagnostics"])
+                    or (entry["inventory_state"] == "repair_pending"
+                        and entry["path"] in manifest_by_path)]
+    if repair_paths:
+        from mason.data.extractors.pdf_repair import (
+            validate_document_repair, validate_report_repair_diagnostics)
+        from mason.data.sources import SnapshotStore
+        repair_store = SnapshotStore(storage_root,
+                                     project_id=doc_manifest.project_id)
+        for path in repair_paths:
+            entry = next(item for item in entries if item["path"] == path)
+            snapshot = manifest_by_path.get(path)
+            receipts = validate_report_repair_diagnostics(
+                entry["diagnostics"],
+                source_sha256=snapshot.source_sha256 if snapshot else None,
+                require_status="repaired" if snapshot else None)
+            if snapshot is None:
+                continue
+            document = repair_store.read(snapshot)
+            validate_document_repair(document)
+            snapshot_diags = [diag for diag in document.diagnostics
+                              if diag.code == "PDF_STRUCTURAL_REPAIR"]
+            if len(snapshot_diags) != 1:
+                fail("INVALID_MANIFEST",
+                     "repaired snapshot lacks repair diagnostic")
+            snapshot_receipt = snapshot_diags[0].details.get("receipt")
+            entry_receipt = receipts[0][0] if len(receipts) == 1 else None
+            if (entry_receipt is None
+                    or snapshot_receipt != entry_receipt):
+                fail("INVALID_MANIFEST",
+                     "report and snapshot repair receipts differ")
     accepted = {entry["revision_id"]: entry for entry in entries
                 if entry["status"] == "accepted"}
     if len(accepted) != counts["accepted"]:
