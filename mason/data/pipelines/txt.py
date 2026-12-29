@@ -1,7 +1,7 @@
 """Recorrido local TXT/Markdown -> DocumentIR -> corpus JSONL, sin OCR ni red."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -22,7 +22,12 @@ from mason.data.exporters import (ALLOWED_SPLITS, JsonlExporter,
                                   render_document_markdown,
                                   render_document_txt,
                                   source_ref_from_snapshot)
-from mason.data.extractors import MarkdownExtractor, PlaintextExtractor
+from mason.data.extractors import (DocxExtractor, EpubExtractor, Fb2Extractor,
+                                   HtmlExtractor, MarkdownExtractor,
+                                   OdtExtractor, PdfExtractor,
+                                   PlaintextExtractor, RecordsExtractor,
+                                   XhtmlExtractor, XmlExtractor)
+from mason.data.extractors.archive import ArchiveLimits
 from mason.data.ingestion import InventoryEntry, InventoryRequest, dispatch, inventory
 from mason.data.normalization import normalize_document
 from mason.data.quality import evaluate_quality
@@ -174,6 +179,10 @@ def _source_format(entry: InventoryEntry) -> str:
     suffix = PurePosixPath(entry.path).suffix.lower().lstrip(".")
     if suffix in {"md", "markdown"}:
         return "markdown"
+    if suffix in {"html", "htm"}:
+        return "html"
+    if suffix == "xhtml":
+        return "xhtml"
     if suffix and _TOKEN_PATTERN.fullmatch(suffix):
         return suffix
     return entry.format or "text"
@@ -183,6 +192,19 @@ def _requested_format(entry: InventoryEntry) -> str:
     suffix = PurePosixPath(entry.path).suffix.lower()
     if suffix in {".md", ".markdown"}:
         return "markdown"
+    if suffix in {".html", ".htm"}:
+        return "html"
+    if suffix == ".xhtml":
+        return "xhtml"
+    if suffix in {".epub", ".docx", ".odt"}:
+        return suffix[1:]
+    if suffix == ".fb2":
+        return "fb2"
+    if suffix in {".xml", ".json", ".jsonl", ".csv", ".tsv"}:
+        return suffix[1:]
+    bare = suffix.lstrip(".")
+    if bare and _TOKEN_PATTERN.fullmatch(bare):
+        return bare
     return "txt"
 
 
@@ -214,12 +236,16 @@ def _run_mode(config: PipelineConfig) -> _RunMode:
             PIPELINE_NAME, PIPELINE_VERSION, EXTRACTOR_NAME,
             EXTRACTOR_VERSION,
         )
-    if "markdown" not in formats:
+    new_formats = [item for item in formats
+                   if item in {"markdown", "html", "xhtml", "epub", "docx",
+                               "odt", "pdf", "fb2", "xml", "json", "jsonl",
+                               "csv", "tsv"}]
+    if not new_formats:
         extractor_name = "plaintext"
-    elif "txt" in formats:
+    elif len(formats) > 1:
         extractor_name = "mixed"
     else:
-        extractor_name = "markdown"
+        extractor_name = new_formats[0]
     return _RunMode(
         False, MULTIFORMAT_MANIFEST_SCHEMA_VERSION,
         MULTIFORMAT_REPORT_SCHEMA_VERSION,
@@ -344,12 +370,17 @@ def _process_entry(
                      {"status": record.status.value})
         return _report_entry(entry.path, "rejected", code, entry.state,
                              entry.format, [diag]), None
-    if entry.format != "text":
-        diag = _diag("UNSUPPORTED_FORMAT", "Pipeline only accepts textual sources",
+    requested_format = _requested_format(entry)
+    expected_inventory_format = (
+        "zip" if requested_format in {"epub", "docx", "odt"}
+        else "pdf" if requested_format == "pdf"
+        else "text"
+    )
+    if entry.format != expected_inventory_format:
+        diag = _diag("UNSUPPORTED_FORMAT", "Pipeline source format is unsupported",
                      Severity.ERROR, "extraction", {"format": entry.format or "unknown"})
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
                              entry.format, [diag]), None
-    requested_format = _requested_format(entry)
     if requested_format not in config.extraction.formats:
         diag = _diag(
             "UNSUPPORTED_FORMAT",
@@ -381,9 +412,11 @@ def _process_entry(
         return _report_entry(entry.path, "rejected", diag.code, entry.state,
                              entry.format, [diag]), None
     try:
-        if requested_format == "markdown":
-            extraction = dispatch(entry, registry, "markdown", source,
-                                  fmt="markdown").result
+        if requested_format in {"markdown", "html", "xhtml", "epub", "docx",
+                                "odt", "pdf", "fb2", "xml", "json", "jsonl",
+                                "csv", "tsv"}:
+            extraction = dispatch(entry, registry, requested_format, source,
+                                  fmt=requested_format).result
         else:
             extraction = dispatch(entry, registry, "plaintext", source).result
     except (ContractError, ValueError) as exc:
@@ -571,6 +604,8 @@ def run_pipeline(
             max_zip_ratio=config.ingestion.max_zip_ratio,
             max_xml_bytes=config.ingestion.max_xml_bytes,
             max_xml_depth=config.ingestion.max_xml_depth,
+            max_pdf_pages=config.extraction.pdf.max_pages,
+            max_pdf_stream_bytes=config.extraction.pdf.max_stream_bytes,
             symlinks="reject",
         ))
     except OSError as exc:
@@ -599,6 +634,63 @@ def run_pipeline(
         frontmatter=md.frontmatter,
         table_profile=md.table_profile,
     ))
+    hp = config.extraction.html
+    html_kwargs = {
+        "max_bytes": config.extraction.max_bytes,
+        "max_nodes": hp.max_nodes,
+        "max_depth": hp.max_depth,
+        "max_attributes": hp.max_attributes,
+        "max_attribute_chars": hp.max_attribute_chars,
+        "max_entities": hp.max_entities,
+        "max_output_chars": hp.max_output_chars,
+        "max_link_chars": hp.max_link_chars,
+        "profile": hp.profile,
+    }
+    registry.register(HtmlExtractor(**html_kwargs))
+    registry.register(XhtmlExtractor(**html_kwargs))
+    archive_limits = ArchiveLimits(
+        max_bytes=config.ingestion.max_file_bytes,
+        max_entries=config.ingestion.max_zip_entries,
+        max_compressed=config.ingestion.max_zip_compressed,
+        max_uncompressed=config.ingestion.max_zip_uncompressed,
+        max_ratio=config.ingestion.max_zip_ratio,
+        max_xml_bytes=config.ingestion.max_xml_bytes,
+        max_xml_depth=config.ingestion.max_xml_depth,
+    )
+    registry.register(EpubExtractor(archive_limits, XhtmlExtractor(**html_kwargs)))
+    registry.register(DocxExtractor(archive_limits))
+    xml_cfg = config.extraction.xml
+    xml_limits = replace(archive_limits, max_xml_depth=xml_cfg.max_depth)
+    registry.register(OdtExtractor(archive_limits))
+    pdf_cfg = config.extraction.pdf
+    registry.register(PdfExtractor(
+        max_bytes=config.extraction.max_bytes,
+        max_pages=pdf_cfg.max_pages,
+        max_stream_bytes=pdf_cfg.max_stream_bytes,
+        max_output_chars=pdf_cfg.max_output_chars,
+    ))
+    registry.register(Fb2Extractor(
+        xml_limits, max_nodes=xml_cfg.max_nodes,
+        max_output_chars=xml_cfg.max_output_chars))
+    if xml_cfg.fields:
+        registry.register(XmlExtractor(
+            fields=tuple((item.name, item.path) for item in xml_cfg.fields),
+            root=xml_cfg.root, limits=xml_limits,
+            max_nodes=xml_cfg.max_nodes,
+            max_output_chars=xml_cfg.max_output_chars))
+    records_cfg = config.extraction.records
+    if records_cfg.fields:
+        for record_format in ("json", "jsonl", "csv", "tsv"):
+            registry.register(RecordsExtractor(
+                format=record_format, fields=records_cfg.fields,
+                encoding=records_cfg.encoding,
+                null_values=records_cfg.null_values,
+                delimiter=records_cfg.delimiter,
+                header=records_cfg.header,
+                max_records=records_cfg.max_records,
+                max_output_chars=records_cfg.max_output_chars,
+                max_field_chars=records_cfg.max_field_chars,
+                max_bytes=config.extraction.max_bytes))
     try:
         run_dir.mkdir(parents=True, exist_ok=False)
     except OSError as exc:

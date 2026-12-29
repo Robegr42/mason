@@ -31,9 +31,11 @@ class InventoryRequest:
     max_xml_bytes: int = 8 * 1024 * 1024
     max_xml_depth: int = 64
     symlinks: str = 'reject'
+    max_pdf_pages: int = 1000
+    max_pdf_stream_bytes: int = 16 * 1024 * 1024
 
     def __post_init__(self):
-        for name in ('max_file_bytes', 'max_total_bytes', 'max_zip_entries', 'max_zip_compressed', 'max_zip_uncompressed', 'max_zip_ratio', 'max_xml_bytes', 'max_xml_depth'):
+        for name in ('max_file_bytes', 'max_total_bytes', 'max_zip_entries', 'max_zip_compressed', 'max_zip_uncompressed', 'max_zip_ratio', 'max_xml_bytes', 'max_xml_depth', 'max_pdf_pages', 'max_pdf_stream_bytes'):
             if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
                 raise ValueError(f'{name} must be a positive integer')
         if self.symlinks != 'reject':
@@ -68,14 +70,22 @@ def _reject(path: str, code: str, message: str, **kwargs) -> InventoryEntry:
     return InventoryEntry(path, 'rejected', diagnostics=_diag(code, message), **kwargs)
 
 
-def _xml(stream, limits: InventoryRequest) -> None:
-    parser = expat.ParserCreate()
+def _xml(stream, limits: InventoryRequest, expected_root: str | None = None) -> None:
+    parser = expat.ParserCreate(namespace_separator=' ')
     depth = 0
     total = 0
+    root = None
     def forbidden(*args):
         raise ValueError('XML_FORBIDDEN_DECLARATION')
-    def start(*args):
-        nonlocal depth
+    def start(name, attrs):
+        nonlocal depth, root
+        local = name.rsplit(' ', 1)[-1]
+        if name.startswith('http://www.w3.org/2001/XInclude '):
+            raise ValueError('XML_UNSAFE')
+        if root is None:
+            root = local
+            if expected_root is not None and root != expected_root:
+                raise ValueError('XML_ROOT_MISMATCH')
         depth += 1
         if depth > limits.max_xml_depth:
             raise ValueError('XML_DEPTH_LIMIT')
@@ -125,7 +135,7 @@ def _zip(stream, limits: InventoryRequest) -> None:
                 if info.is_dir():
                     continue
                 with archive.open(info) as member:
-                    if info.filename.lower().endswith(('.xml', '.rels')):
+                    if info.filename.lower().endswith(('.xml', '.rels', '.xhtml', '.opf')):
                         _xml(member, limits)
                         actual += info.file_size
                     else:
@@ -137,6 +147,19 @@ def _zip(stream, limits: InventoryRequest) -> None:
                         raise ValueError('ZIP_SIZE_LIMIT')
     except (zipfile.BadZipFile, EOFError, NotImplementedError, RuntimeError, expat.ExpatError, zlib.error) as exc:
         raise ValueError('ZIP_INVALID') from exc
+
+
+def _pdf(stream, limits: InventoryRequest) -> None:
+    """Preflight PDF acotado: apertura estricta, cifrado y número de páginas."""
+    from mason.data.extractors.pdf import PdfInspectionError, preflight_pdf
+    try:
+        preflight_pdf(
+            stream,
+            max_pages=limits.max_pdf_pages,
+            max_stream_bytes=limits.max_pdf_stream_bytes,
+        )
+    except PdfInspectionError as exc:
+        raise ValueError(exc.code) from exc
 
 
 def inventory(request: InventoryRequest) -> tuple[InventoryEntry, ...]:
@@ -188,6 +211,7 @@ def inventory(request: InventoryRequest) -> tuple[InventoryEntry, ...]:
                     digest = hashlib.sha256()
                     sample = bytearray()
                     decoder = None
+                    text_encoding = 'utf-8'
                     text = True
                     bom = False
                     regional_safe = True
@@ -212,6 +236,7 @@ def inventory(request: InventoryRequest) -> tuple[InventoryEntry, ...]:
                                 encoding, bom = 'utf-16', True
                             elif chunk.startswith(codecs.BOM_UTF8):
                                 encoding, bom = 'utf-8-sig', True
+                            text_encoding = encoding
                             decoder = codecs.getincrementaldecoder(encoding)('strict')
                         regional_safe &= not any(b < 32 and b not in (9, 10, 13) or b == 127 for b in chunk)
                         ascii_letters += sum(65 <= b <= 90 or 97 <= b <= 122 for b in chunk)
@@ -246,7 +271,28 @@ def inventory(request: InventoryRequest) -> tuple[InventoryEntry, ...]:
                     fmt = 'pdf' if sample.startswith(b'%PDF-') else 'zip' if sample.startswith((b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08')) else 'text' if text else 'binary'
                     sha = digest.hexdigest()
                     suffix = PurePosixPath(name).suffix.lower()
-                    expected = {'.pdf':'pdf', '.zip':'zip', '.docx':'zip', '.epub':'zip', '.odt':'zip', '.txt':'text', '.xml':'text'}.get(suffix)
+                    structured_utf8 = {'.json', '.jsonl', '.csv', '.tsv', '.fb2'}
+                    if fmt == 'text' and suffix in structured_utf8 and (
+                            decode_failed or text_encoding not in ('utf-8', 'utf-8-sig')):
+                        entries.append(_reject(path, 'ENCODING_UNDETERMINED',
+                            'Structured text requires strict UTF-8', format=fmt, sha256=sha, size=size))
+                        continue
+                    if fmt == 'text' and suffix in {'.json', '.jsonl'}:
+                        sample_prefix = bytes(sample)
+                        if sample_prefix.startswith(codecs.BOM_UTF8):
+                            sample_prefix = sample_prefix[len(codecs.BOM_UTF8):]
+                        prefix_text = sample_prefix.decode('utf-8', errors='ignore').lstrip()
+                        opening = '{' if suffix == '.jsonl' else None
+                        if opening is not None:
+                            if not prefix_text.startswith(opening):
+                                entries.append(_reject(path, 'FORMAT_MISMATCH',
+                                    'JSONL content must start with an object', format=fmt, sha256=sha, size=size))
+                                continue
+                        elif not prefix_text.startswith(('{', '[')):
+                            entries.append(_reject(path, 'FORMAT_MISMATCH',
+                                'JSON content must start with an object or array', format=fmt, sha256=sha, size=size))
+                            continue
+                    expected = {'.pdf':'pdf', '.zip':'zip', '.docx':'zip', '.epub':'zip', '.odt':'zip', '.txt':'text', '.xml':'text', '.fb2':'text', '.json':'text', '.jsonl':'text', '.csv':'text', '.tsv':'text', '.html':'text', '.htm':'text', '.xhtml':'text'}.get(suffix)
                     if expected and fmt != expected:
                         entries.append(_reject(path, 'FORMAT_MISMATCH', 'Extension conflicts with content', format=fmt, sha256=sha, size=size))
                         continue
@@ -254,10 +300,18 @@ def inventory(request: InventoryRequest) -> tuple[InventoryEntry, ...]:
                         stream.seek(0)
                         if fmt == 'zip':
                             _zip(stream, request)
-                        elif fmt == 'text' and (suffix == '.xml' or bytes(sample).lstrip().startswith(b'<?xml')):
-                            _xml(stream, request)
+                        elif fmt == 'pdf':
+                            _pdf(stream, request)
+                        elif fmt == 'text' and (suffix in {'.xml', '.xhtml', '.fb2'} or bytes(sample).lstrip().startswith(b'<?xml')):
+                            _xml(stream, request,
+                                 expected_root='FictionBook' if suffix == '.fb2' else None)
                     except (ValueError, expat.ExpatError) as exc:
-                        code = str(exc) if isinstance(exc, ValueError) and str(exc).startswith(('ZIP_', 'XML_')) else 'XML_INVALID'
+                        recognized = isinstance(exc, ValueError) and str(exc).startswith(
+                            ('ZIP_', 'XML_', 'PDF_', 'DOCUMENT_', 'RESOURCE_LIMIT', 'DEPENDENCY_MISSING'))
+                        if fmt == 'pdf':
+                            code = str(exc) if recognized else 'DOCUMENT_CORRUPTED'
+                        else:
+                            code = str(exc) if recognized else 'XML_INVALID'
                         entries.append(_reject(path, code, 'Preflight failed', format=fmt, sha256=sha, size=size))
                         continue
                     final = os.fstat(stream.fileno())

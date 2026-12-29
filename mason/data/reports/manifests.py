@@ -29,6 +29,18 @@ EXTRACTOR_VERSION = "1.0"
 DOCUMENT_EXTRACTORS = {
     ("plaintext", "1.0"),
     ("markdown", "1.0"),
+    ("html", "1.0"),
+    ("xhtml", "1.0"),
+    ("epub", "1.0"),
+    ("docx", "1.0"),
+    ("odt", "1.0"),
+    ("pdf", "1.0"),
+    ("fb2", "1.0"),
+    ("xml", "1.0"),
+    ("json", "1.0"),
+    ("jsonl", "1.0"),
+    ("csv", "1.0"),
+    ("tsv", "1.0"),
     ("mixed", "1.0"),
 }
 

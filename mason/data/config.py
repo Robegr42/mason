@@ -138,7 +138,12 @@ class KnowledgeSourceConfig:
     exclude: tuple[str, ...]
 
 
-ALLOWED_EXTRACTION_FORMATS = ("txt", "markdown")
+ALLOWED_EXTRACTION_FORMATS = (
+    "csv", "docx", "epub", "fb2", "html", "json", "jsonl",
+    "markdown", "odt", "pdf", "tsv", "txt", "xhtml", "xml",
+)
+RECORD_FORMATS = ("csv", "json", "jsonl", "tsv")
+_XML_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +171,137 @@ class MarkdownExtractionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class HtmlExtractionConfig:
+    profile: str = "document"
+    max_nodes: int = 100_000
+    max_depth: int = 64
+    max_attributes: int = 64
+    max_attribute_chars: int = 4096
+    max_entities: int = 100_000
+    max_output_chars: int = 16 * 1024 * 1024
+    max_link_chars: int = 4096
+
+    def __post_init__(self) -> None:
+        if self.profile not in {"document", "article"}:
+            _error("CONFIG_INVALID", "profile must be document or article",
+                   "html.profile")
+        for name in ("max_nodes", "max_depth", "max_attributes",
+                     "max_attribute_chars", "max_entities",
+                     "max_output_chars", "max_link_chars"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 1:
+                _error("CONFIG_INVALID", f"{name} must be a positive integer",
+                       f"html.{name}")
+
+
+@dataclass(frozen=True, slots=True)
+class RecordsExtractionConfig:
+    fields: tuple[str, ...] = ()
+    encoding: str = "utf-8"
+    null_values: tuple[str, ...] = ("",)
+    delimiter: str | None = None
+    header: bool = True
+    max_records: int = 100_000
+    max_output_chars: int = 16 * 1024 * 1024
+    max_field_chars: int = 1024 * 1024
+
+    def __post_init__(self) -> None:
+        if type(self.fields) is not tuple:
+            _error("CONFIG_INVALID", "records.fields must be a tuple", "records.fields")
+        seen = set()
+        for index, field in enumerate(self.fields):
+            if (type(field) is not str or not field or len(field) > 256
+                    or any(ord(ch) < 32 or ord(ch) == 127 for ch in field)
+                    or field in seen):
+                _error("CONFIG_INVALID",
+                       "records fields must be unique nonempty strings without controls",
+                       f"records.fields[{index}]")
+            seen.add(field)
+        if self.encoding not in {"utf-8", "utf-8-sig"}:
+            _error("CONFIG_INVALID", "records.encoding must be utf-8 or utf-8-sig",
+                   "records.encoding")
+        if type(self.null_values) is not tuple or any(
+                type(item) is not str or any(ord(ch) < 32 or ord(ch) == 127 for ch in item)
+                for item in self.null_values):
+            _error("CONFIG_INVALID", "records.null_values must be a tuple of strings",
+                   "records.null_values")
+        if self.delimiter is not None:
+            if (type(self.delimiter) is not str or len(self.delimiter) != 1
+                    or self.delimiter in "\r\n\""
+                    or (ord(self.delimiter) < 32 and self.delimiter != "\t")):
+                _error("CONFIG_INVALID", "records delimiter must be a single safe character",
+                       "records.delimiter")
+        if type(self.header) is not bool or self.header is not True:
+            _error("CONFIG_INVALID", "only headered CSV/TSV is supported",
+                   "records.header")
+        for name in ("max_records", "max_output_chars", "max_field_chars"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                _error("CONFIG_INVALID", f"{name} must be a positive integer",
+                       f"records.{name}")
+
+
+@dataclass(frozen=True, slots=True)
+class XmlFieldConfig:
+    name: str
+    path: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if type(self.name) is not str or not _XML_NAME_PATTERN.fullmatch(self.name):
+            _error("CONFIG_INVALID", "xml field name is invalid", "xml.fields[].name")
+        if (type(self.path) is not tuple or not self.path
+                or any(type(part) is not str or not _XML_NAME_PATTERN.fullmatch(part)
+                       for part in self.path)):
+            _error("CONFIG_INVALID",
+                   "xml field path must be slash-separated local element names",
+                   "xml.fields[].path")
+
+
+@dataclass(frozen=True, slots=True)
+class XmlExtractionConfig:
+    profile: str = "fields-1"
+    root: str | None = None
+    fields: tuple[XmlFieldConfig, ...] = ()
+    max_nodes: int = 100_000
+    max_depth: int = 64
+    max_output_chars: int = 16 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        if self.profile != "fields-1":
+            _error("CONFIG_INVALID", "only fields-1 XML profile is supported",
+                   "xml.profile")
+        if self.root is not None and (type(self.root) is not str
+                                      or not _XML_NAME_PATTERN.fullmatch(self.root)):
+            _error("CONFIG_INVALID", "xml.root must be a local element name",
+                   "xml.root")
+        if type(self.fields) is not tuple or any(
+                not isinstance(item, XmlFieldConfig) for item in self.fields):
+            _error("CONFIG_INVALID", "xml.fields must be a tuple of field rules",
+                   "xml.fields")
+        names = [item.name for item in self.fields]
+        if len(names) != len(set(names)):
+            _error("CONFIG_INVALID", "xml field names must be unique", "xml.fields")
+        for name in ("max_nodes", "max_depth", "max_output_chars"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                _error("CONFIG_INVALID", f"{name} must be a positive integer",
+                       f"xml.{name}")
+
+
+@dataclass(frozen=True, slots=True)
+class PdfExtractionConfig:
+    max_pages: int = 1000
+    max_stream_bytes: int = 16 * 1024 * 1024
+    max_output_chars: int = 16 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        for name in ("max_pages", "max_stream_bytes", "max_output_chars"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                _error("CONFIG_INVALID", f"{name} must be a positive integer",
+                       f"pdf.{name}")
+
+
+@dataclass(frozen=True, slots=True)
 class IngestionConfig:
     max_file_bytes: int = 32 * 1024 * 1024
     max_total_bytes: int = 256 * 1024 * 1024
@@ -186,6 +322,10 @@ class ExtractionConfig:
     allow_partial_documents: bool = False
     formats: tuple[str, ...] = ("txt",)
     markdown: MarkdownExtractionConfig = MarkdownExtractionConfig()
+    html: HtmlExtractionConfig = HtmlExtractionConfig()
+    records: RecordsExtractionConfig = RecordsExtractionConfig()
+    xml: XmlExtractionConfig = XmlExtractionConfig()
+    pdf: PdfExtractionConfig = PdfExtractionConfig()
 
     def __post_init__(self) -> None:
         if (type(self.formats) is not tuple or not self.formats
@@ -193,7 +333,9 @@ class ExtractionConfig:
                        for item in self.formats)
                 or len(set(self.formats)) != len(self.formats)
                 or tuple(sorted(self.formats)) != self.formats):
-            _error("CONFIG_INVALID", "formats must be a sorted unique subset of txt/markdown",
+            _error("CONFIG_INVALID",
+                   "formats must be a sorted unique subset of "
+                   + "/".join(ALLOWED_EXTRACTION_FORMATS),
                    "formats")
         if not isinstance(self.markdown, MarkdownExtractionConfig):
             _error("CONFIG_INVALID", "expected MarkdownExtractionConfig",
@@ -201,6 +343,38 @@ class ExtractionConfig:
         if "markdown" not in self.formats and self.markdown != MarkdownExtractionConfig():
             _error("CONFIG_INVALID", "markdown options require markdown format",
                    "markdown")
+        if not isinstance(self.html, HtmlExtractionConfig):
+            _error("CONFIG_INVALID", "expected HtmlExtractionConfig", "html")
+        if not ({"html", "xhtml", "epub"} & set(self.formats)) and self.html != HtmlExtractionConfig():
+            _error("CONFIG_INVALID", "html options require html, xhtml or epub format",
+                   "html")
+        if not isinstance(self.records, RecordsExtractionConfig):
+            _error("CONFIG_INVALID", "expected RecordsExtractionConfig", "records")
+        if set(self.formats) & set(RECORD_FORMATS):
+            if not self.records.fields:
+                _error("CONFIG_INVALID", "records format requires explicit records.fields",
+                       "records.fields")
+        elif self.records != RecordsExtractionConfig():
+            _error("CONFIG_INVALID",
+                   "records options require json, jsonl, csv or tsv format",
+                   "records")
+        if not isinstance(self.xml, XmlExtractionConfig):
+            _error("CONFIG_INVALID", "expected XmlExtractionConfig", "xml")
+        if "xml" in self.formats:
+            if not self.xml.fields:
+                _error("CONFIG_INVALID", "xml format requires explicit xml.fields",
+                       "xml.fields")
+        elif self.xml != XmlExtractionConfig():
+            if "fb2" not in self.formats:
+                _error("CONFIG_INVALID", "xml options require xml or fb2 format",
+                       "xml")
+            if self.xml.fields or self.xml.root is not None:
+                _error("CONFIG_INVALID",
+                       "xml fields and root require xml format", "xml")
+        if not isinstance(self.pdf, PdfExtractionConfig):
+            _error("CONFIG_INVALID", "expected PdfExtractionConfig", "pdf")
+        if "pdf" not in self.formats and self.pdf != PdfExtractionConfig():
+            _error("CONFIG_INVALID", "pdf options require pdf format", "pdf")
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +437,48 @@ class PipelineConfig:
                 "max_output_chars": md.max_output_chars,
                 "max_frontmatter_bytes": md.max_frontmatter_bytes,
                 "max_link_chars": md.max_link_chars,
+            }
+        if {"html", "xhtml", "epub"} & set(self.extraction.formats):
+            hp = self.extraction.html
+            extraction["html"] = {
+                "profile": hp.profile,
+                "max_nodes": hp.max_nodes,
+                "max_depth": hp.max_depth,
+                "max_attributes": hp.max_attributes,
+                "max_attribute_chars": hp.max_attribute_chars,
+                "max_entities": hp.max_entities,
+                "max_output_chars": hp.max_output_chars,
+                "max_link_chars": hp.max_link_chars,
+            }
+        if set(self.extraction.formats) & set(RECORD_FORMATS):
+            rp = self.extraction.records
+            extraction["records"] = {
+                "fields": list(rp.fields),
+                "encoding": rp.encoding,
+                "null_values": list(rp.null_values),
+                "delimiter": rp.delimiter,
+                "header": rp.header,
+                "max_records": rp.max_records,
+                "max_output_chars": rp.max_output_chars,
+                "max_field_chars": rp.max_field_chars,
+            }
+        if {"xml", "fb2"} & set(self.extraction.formats):
+            xp = self.extraction.xml
+            extraction["xml"] = {
+                "profile": xp.profile,
+                "root": xp.root,
+                "fields": [{"name": item.name, "path": "/".join(item.path)}
+                           for item in xp.fields],
+                "max_nodes": xp.max_nodes,
+                "max_depth": xp.max_depth,
+                "max_output_chars": xp.max_output_chars,
+            }
+        if "pdf" in self.extraction.formats:
+            pp = self.extraction.pdf
+            extraction["pdf"] = {
+                "max_pages": pp.max_pages,
+                "max_stream_bytes": pp.max_stream_bytes,
+                "max_output_chars": pp.max_output_chars,
             }
         return {
             "schema_version": self.schema_version,
@@ -347,7 +563,7 @@ def _parse_extraction(value: object) -> ExtractionConfig:
     _fields(data, {
         "regional_codec", "max_bytes", "repair_mojibake",
         "repair_expected_sha256", "allow_partial_documents",
-        "formats", "markdown",
+        "formats", "markdown", "html", "records", "xml", "pdf",
     }, "data_curation.extraction")
     regional = data.get("regional_codec")
     if regional is not None and regional != "cp1252":
@@ -403,8 +619,147 @@ def _parse_extraction(value: object) -> ExtractionConfig:
                 md_data.get("max_link_chars", defaults.max_link_chars),
                 "markdown.max_link_chars"),
         )
+    if "html" in data and not ({"html", "xhtml", "epub"} & set(formats)):
+        _error("CONFIG_INVALID", "html options require formats to include html, xhtml or epub",
+               "html")
+    html = HtmlExtractionConfig()
+    if "html" in data:
+        html_data = _mapping(data["html"], "data_curation.extraction.html")
+        _fields(html_data, {
+            "profile", "max_nodes", "max_depth", "max_attributes",
+            "max_attribute_chars", "max_entities", "max_output_chars",
+            "max_link_chars",
+        }, "data_curation.extraction.html")
+        defaults = HtmlExtractionConfig()
+        html = HtmlExtractionConfig(
+            profile=_str(html_data.get("profile", defaults.profile),
+                         "html.profile"),
+            max_nodes=_positive_int(html_data.get("max_nodes", defaults.max_nodes),
+                                    "html.max_nodes"),
+            max_depth=_positive_int(html_data.get("max_depth", defaults.max_depth),
+                                    "html.max_depth"),
+            max_attributes=_positive_int(
+                html_data.get("max_attributes", defaults.max_attributes),
+                "html.max_attributes"),
+            max_attribute_chars=_positive_int(
+                html_data.get("max_attribute_chars", defaults.max_attribute_chars),
+                "html.max_attribute_chars"),
+            max_entities=_positive_int(
+                html_data.get("max_entities", defaults.max_entities),
+                "html.max_entities"),
+            max_output_chars=_positive_int(
+                html_data.get("max_output_chars", defaults.max_output_chars),
+                "html.max_output_chars"),
+            max_link_chars=_positive_int(
+                html_data.get("max_link_chars", defaults.max_link_chars),
+                "html.max_link_chars"),
+        )
+    records = RecordsExtractionConfig()
+    if "records" in data:
+        records_data = _mapping(data["records"], "data_curation.extraction.records")
+        _fields(records_data, {
+            "fields", "encoding", "null_values", "delimiter", "header",
+            "max_records", "max_output_chars", "max_field_chars",
+        }, "data_curation.extraction.records", required={"fields"})
+        raw_fields = records_data["fields"]
+        if type(raw_fields) is not list or not raw_fields:
+            _error("CONFIG_INVALID", "records.fields must be a nonempty list",
+                   "records.fields")
+        fields_list = []
+        for index, item in enumerate(raw_fields):
+            if type(item) is not str:
+                _error("CONFIG_INVALID", "records fields must be strings",
+                       f"records.fields[{index}]")
+            fields_list.append(item)
+        raw_nulls = records_data.get("null_values", [""])
+        if type(raw_nulls) is not list or any(type(item) is not str for item in raw_nulls):
+            _error("CONFIG_INVALID", "records.null_values must be a list of strings",
+                   "records.null_values")
+        delimiter = records_data.get("delimiter")
+        if delimiter is not None and type(delimiter) is not str:
+            _error("CONFIG_INVALID", "records.delimiter must be null or a character",
+                   "records.delimiter")
+        defaults = RecordsExtractionConfig()
+        records = RecordsExtractionConfig(
+            fields=tuple(fields_list),
+            encoding=_str(records_data.get("encoding", defaults.encoding),
+                          "records.encoding"),
+            null_values=tuple(raw_nulls),
+            delimiter=delimiter,
+            header=_bool(records_data.get("header", defaults.header), "records.header"),
+            max_records=_positive_int(
+                records_data.get("max_records", defaults.max_records), "records.max_records"),
+            max_output_chars=_positive_int(
+                records_data.get("max_output_chars", defaults.max_output_chars),
+                "records.max_output_chars"),
+            max_field_chars=_positive_int(
+                records_data.get("max_field_chars", defaults.max_field_chars),
+                "records.max_field_chars"),
+        )
+    xml = XmlExtractionConfig()
+    if "xml" in data:
+        xml_data = _mapping(data["xml"], "data_curation.extraction.xml")
+        _fields(xml_data, {
+            "profile", "root", "fields", "max_nodes", "max_depth",
+            "max_output_chars",
+        }, "data_curation.extraction.xml")
+        defaults = XmlExtractionConfig()
+        root_value = xml_data.get("root")
+        if root_value is not None and type(root_value) is not str:
+            _error("CONFIG_INVALID", "xml.root must be a string or null", "xml.root")
+        xml_fields = ()
+        if "fields" in xml_data:
+            raw_xml_fields = xml_data["fields"]
+            if type(raw_xml_fields) is not list or not raw_xml_fields:
+                _error("CONFIG_INVALID", "xml.fields must be a nonempty list",
+                       "xml.fields")
+            parsed_fields = []
+            for index, item in enumerate(raw_xml_fields):
+                rule = _mapping(item, f"data_curation.extraction.xml.fields[{index}]")
+                _fields(rule, {"name", "path"},
+                        f"data_curation.extraction.xml.fields[{index}]",
+                        required={"name", "path"})
+                name = _str(rule["name"], f"xml.fields[{index}].name")
+                path_text = _str(rule["path"], f"xml.fields[{index}].path")
+                parts = path_text.split("/")
+                if any(not part for part in parts):
+                    _error("CONFIG_INVALID", "xml field path has empty segment",
+                           f"xml.fields[{index}].path")
+                parsed_fields.append(XmlFieldConfig(name, tuple(parts)))
+            xml_fields = tuple(parsed_fields)
+        xml = XmlExtractionConfig(
+            profile=_str(xml_data.get("profile", defaults.profile), "xml.profile"),
+            root=root_value,
+            fields=xml_fields,
+            max_nodes=_positive_int(
+                xml_data.get("max_nodes", defaults.max_nodes), "xml.max_nodes"),
+            max_depth=_positive_int(
+                xml_data.get("max_depth", defaults.max_depth), "xml.max_depth"),
+            max_output_chars=_positive_int(
+                xml_data.get("max_output_chars", defaults.max_output_chars),
+                "xml.max_output_chars"),
+        )
+    if "pdf" in data and "pdf" not in formats:
+        _error("CONFIG_INVALID", "pdf options require formats to include pdf",
+               "pdf")
+    pdf = PdfExtractionConfig()
+    if "pdf" in data:
+        pdf_data = _mapping(data["pdf"], "data_curation.extraction.pdf")
+        _fields(pdf_data, {"max_pages", "max_stream_bytes", "max_output_chars"},
+                "data_curation.extraction.pdf")
+        defaults = PdfExtractionConfig()
+        pdf = PdfExtractionConfig(
+            max_pages=_positive_int(pdf_data.get("max_pages", defaults.max_pages),
+                                    "pdf.max_pages"),
+            max_stream_bytes=_positive_int(
+                pdf_data.get("max_stream_bytes", defaults.max_stream_bytes),
+                "pdf.max_stream_bytes"),
+            max_output_chars=_positive_int(
+                pdf_data.get("max_output_chars", defaults.max_output_chars),
+                "pdf.max_output_chars"),
+        )
     return ExtractionConfig(regional, max_bytes, repair, expected, partial,
-                            formats, markdown)
+                            formats, markdown, html, records, xml, pdf)
 
 
 def _parse_permissions(value: object) -> PermissionsPolicy:

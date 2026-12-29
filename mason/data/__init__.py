@@ -12,15 +12,23 @@ from .ingestion import InventoryRequest, InventoryEntry, DispatchResult, invento
 
 __all__ += ["InventoryRequest", "InventoryEntry", "DispatchResult", "inventory", "dispatch"]
 
-from .extractors import MarkdownExtractor, PlaintextExtractor
-__all__.extend(["MarkdownExtractor", "PlaintextExtractor"])
+from .extractors import (DocxExtractor, EpubExtractor, Fb2Extractor,
+                         HtmlExtractor, MarkdownExtractor, OdtExtractor,
+                         PdfExtractor, PlaintextExtractor, RecordsExtractor,
+                         XhtmlExtractor, XmlExtractor)
+__all__.extend(["DocxExtractor", "EpubExtractor", "Fb2Extractor", "HtmlExtractor",
+                "MarkdownExtractor", "OdtExtractor", "PdfExtractor",
+                "PlaintextExtractor", "RecordsExtractor", "XhtmlExtractor",
+                "XmlExtractor"])
 
 
-from .config import (CONFIG_SCHEMA_VERSION, ExtractionConfig, IngestionConfig,
-                     KnowledgeSourceConfig, MarkdownExtractionConfig,
-                     OutputConfig, PermissionsPolicy, PipelineConfig,
-                     ProjectConfig, ViewsConfig, load_config_data,
-                     load_config_yaml)
+from .config import (CONFIG_SCHEMA_VERSION, ExtractionConfig, HtmlExtractionConfig,
+                     IngestionConfig, KnowledgeSourceConfig,
+                     MarkdownExtractionConfig, OutputConfig, PdfExtractionConfig,
+                     PermissionsPolicy, PipelineConfig, ProjectConfig,
+                     RecordsExtractionConfig, ViewsConfig, XmlExtractionConfig,
+                     XmlFieldConfig,
+                     load_config_data, load_config_yaml)
 from .exporters import (ALLOWED_SPLITS, DocumentView, JsonlExporter,
                         MARKDOWN_VIEW_FORMAT, MARKDOWN_VIEW_VERSION,
                         MULTIBLOCK_TEXT_RECORD_SCHEMA_VERSION, ShardArtifact,
@@ -55,9 +63,12 @@ from .quality import (QUALITY_DECISION_CODES, QUALITY_DECISIONS,
                       evaluate_quality, measure_document)
 
 __all__ += [
-    "CONFIG_SCHEMA_VERSION", "ExtractionConfig", "IngestionConfig",
-    "KnowledgeSourceConfig", "MarkdownExtractionConfig", "OutputConfig",
-    "PermissionsPolicy", "PipelineConfig", "ProjectConfig", "ViewsConfig",
+    "CONFIG_SCHEMA_VERSION", "ExtractionConfig", "HtmlExtractionConfig",
+    "IngestionConfig", "KnowledgeSourceConfig", "MarkdownExtractionConfig",
+    "OutputConfig", "PdfExtractionConfig",
+    "PermissionsPolicy", "PipelineConfig", "ProjectConfig",
+    "RecordsExtractionConfig", "ViewsConfig", "XmlExtractionConfig",
+    "XmlFieldConfig",
     "load_config_data", "load_config_yaml", "ALLOWED_SPLITS", "DocumentView",
     "JsonlExporter", "MARKDOWN_VIEW_FORMAT", "MARKDOWN_VIEW_VERSION",
     "MULTIBLOCK_TEXT_RECORD_SCHEMA_VERSION", "ShardArtifact",

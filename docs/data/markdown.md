@@ -1,6 +1,6 @@
 # Markdown local, DocumentIR y vistas de revisión (CORPUS-07)
 
-CORPUS-07 añade extracción Markdown local a `DocumentIR` 1.1 y exportadores por documento a TXT y Markdown desde el mismo snapshot. No hay OCR, red, modelos, HTML/XHTML parseado como DOM ni una vista de entrenamiento que reemplace al snapshot. La ruta TXT previa (CORPUS-03 a 06) conserva su comportamiento y sus manifiestos 1.0.
+CORPUS-07 añade extracción Markdown local a `DocumentIR` 1.1 y exportadores por documento a TXT y Markdown desde el mismo snapshot. No hay OCR, red, modelos ni una vista de entrenamiento que reemplace al snapshot. El HTML embebido en Markdown no se parsea como DOM: queda literal con diagnóstico. Los formatos de entrada HTML/XHTML tienen su propio extractor en `docs/data/html.md` (CORPUS-08). La ruta TXT previa (CORPUS-03 a 06) conserva su comportamiento y sus manifiestos 1.0.
 
 ## Dependencia y perfil del parser
 
@@ -111,7 +111,7 @@ Reglas de serialización (versión 1):
 
 ## Límites y decisiones abiertas
 
-- No hay parser HTML/XHTML/EPUB ni extracción de texto visible dentro de HTML; HTML queda como texto literal con diagnóstico. No se habilitan fórmulas MathML/LaTeX, tablas distintas de GFM, mapas de origen por columna ni extracción de texto de imágenes.
+- No hay parser EPUB ni extracción de texto visible para HTML embebido dentro de Markdown; ese HTML queda como texto literal con diagnóstico. El formato HTML/XHTML de entrada sí tiene extractor local propio (CORPUS-08, `docs/data/html.md`). No se habilitan fórmulas MathML/LaTeX, tablas distintas de GFM, mapas de origen por columna ni extracción de texto de imágenes.
 - El énfasis inline se conserva como texto sin marcas de estilo; no se promete reconstruir el Markdown byte a byte ni recuperar los bytes originales de fences/espacios. Las vistas son derivadas, no fuentes de evidencia.
 - La metadata de frontmatter se conserva en `Block.attributes` porque `Document` 1.1 no tiene un campo de metadatos raíz; los consumidores no deben usarla para identidad, autorización ni configuración. El frontmatter aparece como bloque en las vistas.
 - `frontmatter` válido no elimina el riesgo de metadatos engañosos; siempre es dato no confiable. La política de enlaces remotos es de no recuperación; no existe permiso de transmisión externa por tener un enlace.
