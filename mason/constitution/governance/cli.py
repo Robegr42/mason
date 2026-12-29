@@ -241,3 +241,77 @@ def preferences_split_summary(database: str, project: str, dataset: str, digest:
     with SQLiteStore(database) as store:
         items=read_split(store,project,dataset,manifest_digest=digest,split=split,use=use,actor_id=actor,confirmatory=confirmatory)
         typer.echo(json.dumps({'count':len(items),'split':split,'use':use}))
+
+
+training_app = typer.Typer(no_args_is_help=True, help='Datos locales revisables para entrenamiento; no ejecuta un trainer.')
+constitution_app.add_typer(training_app, name='training')
+
+
+@training_app.command('consent-case')
+def training_consent_case(database: str, project: str, dataset: str, digest: str, revision: str,
+                          actor: str, event: str, reason: str, expected_revision: int,
+                          granted: bool = typer.Option(..., '--grant/--withdraw')):
+    from ..training_data.consent import record_case_consent
+    with SQLiteStore(database) as store:
+        result=record_case_consent(store,project_id=project,dataset_id=dataset,dataset_digest=digest,
+            revision_id=revision,actor_id=actor,event_id=event,granted=granted,reason=reason,expected_revision=expected_revision)
+        typer.echo(json.dumps(result,ensure_ascii=False))
+
+
+@training_app.command('candidate-preference')
+def training_candidate_preference(database: str, project: str, candidate: str, actor: str,
+        dataset: str, digest: str, revision: str, preferences: str, preferences_digest: str,
+        annotation: str, expected_revision: int):
+    from ..training_data.repository import register_preference_candidate
+    with SQLiteStore(database) as store:
+        result=register_preference_candidate(store,project_id=project,candidate_id=candidate,author_id=actor,
+            dataset_id=dataset,dataset_digest=digest,case_revision_id=revision,preference_dataset_id=preferences,
+            preference_dataset_digest=preferences_digest,annotation_id=annotation,expected_revision=expected_revision)
+        typer.echo(json.dumps({'candidate_id':candidate,'digest':result.digest_sha256}))
+
+
+@training_app.command('build')
+def training_build(database: str, project: str, dataset: str, actor: str, release: str, release_digest: str,
+                   candidates: str, run: str, expected_revision: int,
+                   preference_datasets: str = typer.Option('', help='Pares id:digest separados por comas.')):
+    from ..training_data.datasets import build_dataset
+    with SQLiteStore(database) as store:
+        result=build_dataset(store,project_id=project,dataset_id=dataset,author_id=actor,release_id=release,
+            release_digest=release_digest,candidate_ids=tuple(x.strip() for x in candidates.split(',') if x.strip()),
+            run_id=run,expected_revision=expected_revision,
+            preference_datasets=tuple(tuple(x.strip().rsplit(':',1)) for x in preference_datasets.split(',') if x.strip()))
+        typer.echo(json.dumps({'dataset_id':dataset,'digest':result.digest_sha256,'status':'validated'}))
+
+
+@training_app.command('queue')
+def training_queue(database: str, project: str, target_type: str, target: str, task: str,
+                   actor: str, event: str, expected_revision: int):
+    from ..training_data.review import queue_candidate, queue_dataset
+    if target_type not in ('candidate','dataset'): raise typer.BadParameter('expected candidate or dataset')
+    with SQLiteStore(database) as store:
+        kwargs={'project_id':project,'task_id':task,'actor_id':actor,'event_id':event,'expected_revision':expected_revision}
+        result=(queue_candidate(store,candidate_id=target,**kwargs) if target_type=='candidate'
+                else queue_dataset(store,dataset_id=target,**kwargs))
+        typer.echo(json.dumps(result.to_dict(),ensure_ascii=False))
+
+
+@training_app.command('review')
+def training_review(database: str, project: str, task: str, actor: str, event: str, decision: str,
+                    reason: str, expected_revision: int, applicable: bool = typer.Option(False, '--applicable'),
+                    useful: bool = typer.Option(False, '--useful'), compliant: bool = typer.Option(False, '--compliant')):
+    from ..training_data.review import review_candidate
+    with SQLiteStore(database) as store:
+        result=review_candidate(store,project_id=project,task_id=task,actor_id=actor,review_id=event,
+            decision=decision,reason=reason,applicable=applicable,useful=useful,compliant=compliant,
+            expected_revision=expected_revision)
+        typer.echo(json.dumps(result,ensure_ascii=False))
+
+
+@training_app.command('export')
+def training_export(database: str, project: str, dataset: str, actor: str, root: str, package: str,
+                    run: str, expected_revision: int):
+    from ..training_data.export import export_dataset
+    with SQLiteStore(database) as store:
+        path=export_dataset(store,project_id=project,dataset_id=dataset,actor_id=actor,root=root,
+                            package_name=package,run_id=run,expected_revision=expected_revision)
+        typer.echo(json.dumps({'package':str(path)}))

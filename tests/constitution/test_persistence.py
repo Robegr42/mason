@@ -612,7 +612,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
             meta = dict(raw.execute("SELECT key, value FROM store_meta").fetchall())
         finally:
             raw.close()
-        self.assertEqual(meta["physical_schema_version"], "16")
+        self.assertEqual(meta["physical_schema_version"], "17")
         self.assertEqual(
             meta["migration:1:name"],
             "initial_constitution_repository_and_runs",
@@ -637,7 +637,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -687,7 +687,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -711,7 +711,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         self.assertIn("evidence_assessments", tables)
         self.assertIn("gap_suggestions", tables)
         self.assertIn("normalization_runs", tables)
-        self.assertEqual(meta["physical_schema_version"], "16")
+        self.assertEqual(meta["physical_schema_version"], "17")
         self.assertEqual(
             meta["migration:2:name"], "evidence_assessments_and_gap_suggestions"
         )
@@ -729,7 +729,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
 
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -779,7 +779,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -820,7 +820,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -860,7 +860,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -895,7 +895,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -931,7 +931,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -964,7 +964,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -995,7 +995,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -1024,7 +1024,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -1051,7 +1051,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("active_events", "active_rounds", "active_pools", "active_inquiries"):
                 raw.execute(f"DROP TABLE {table}")
@@ -1076,7 +1076,7 @@ class MigrationAndCorruptionTests(PersistenceTestCase):
         store.close()
         raw = sqlite3.connect(self.db_path)
         try:
-            for table in ("evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
+            for table in ("training_reviews", "training_artifacts", "training_case_consents", "evaluation_fingerprints", "evaluation_test_openings", "evaluation_reviews", "evaluation_artifacts"):
                 raw.execute(f"DROP TABLE {table}")
             for table in ("judgment_reports", "human_calibration_labels", "ab_comparisons", "principle_judgments", "judgment_runs"):
                 raw.execute(f"DROP TABLE {table}")

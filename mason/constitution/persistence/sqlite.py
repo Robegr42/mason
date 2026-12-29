@@ -709,6 +709,16 @@ class SQLiteStore(GovernanceStoreMixin, JudgmentStoreMixin, InferenceStoreMixin)
             inference["inference_test_bindings"] = [dict(row) for row in binding_rows]
         if inference:
             sections["inference"] = inference
+        training_consents = connection.execute(
+            "SELECT event_id, digest_sha256 FROM training_case_consents WHERE project_id=? ORDER BY event_id",
+            (project_id,),
+        ).fetchall()
+        if training_consents:
+            sections["training_case_consents"] = [dict(row) for row in training_consents]
+        for table, key in (("training_artifacts", "artifact_id"), ("training_reviews", "review_id")):
+            rows = connection.execute(f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}", (project_id,)).fetchall()
+            if rows:
+                sections[table] = [dict(row) for row in rows]
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],

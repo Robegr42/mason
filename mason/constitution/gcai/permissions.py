@@ -21,7 +21,7 @@ class StatementPermission:
             require_id(getattr(self, key), key)
         require_hash(self.statement_digest, 'statement_digest')
         if (type(self.purposes) is not tuple or tuple(sorted(set(self.purposes))) != self.purposes or
-                not set(self.purposes) <= {'induction', 'evaluation'} or type(self.revoked) is not bool or
+                not set(self.purposes) <= {'induction', 'evaluation', 'training'} or type(self.revoked) is not bool or
                 (self.revoked and self.purposes)):
             raise ValueError('invalid permission purposes or revocation')
 
@@ -60,7 +60,7 @@ def record_permission(store, event, *, expected_revision=None, expected_digest=N
 
 
 def permitted_statement(store, connection, project_id, statement_id, actor_id, purpose):
-    if purpose not in ('induction', 'evaluation'):
+    if purpose not in ('induction', 'evaluation', 'training'):
         raise ValueError('unsupported statement purpose')
     statement = _current_statement(store, connection, project_id, statement_id, actor_id)
     row = connection.execute('SELECT canonical_json,digest_sha256 FROM gcai_permissions WHERE project_id=? AND statement_id=? ORDER BY sequence DESC LIMIT 1', (project_id,statement_id)).fetchone()

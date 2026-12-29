@@ -69,6 +69,48 @@ def _fingerprints_related(a,b):
     return _near(set(a['tokens']),set(b['tokens']))
 
 
+def _training_protected_groups(connection, project_id):
+    """Return protected evaluation entries and preference pairs by closure.
+
+    Fingerprints are sufficient for this calculation; no protected case text
+    is loaded. Union also propagates relationships through unfrozen pairs.
+    """
+    from ..preferences.grouping import group_roots
+    pairs = {p.pair_id: p for p in _rows(connection, project_id, PreferencePair)}
+    annotations = _rows(connection, project_id, PreferenceAnnotation)
+    manifests = _rows(connection, project_id, PreferenceDatasetManifest)
+    roots = group_roots(pairs, annotations, group_by_actor=any(m.group_by_actor for m in manifests),
+                        group_by_document=any(m.group_by_document for m in manifests))
+    annotations_by_id = {a.annotation_id: a for a in annotations}
+    protected_roots = {roots[annotations_by_id[e[0]].pair_id] for m in manifests for e in m.entries
+                       if e[3] in ('dev', 'test')}
+    nodes = [(('preference', p.pair_id), _preference_fingerprint(project_id, p),
+              roots[p.pair_id] in protected_roots, roots[p.pair_id]) for p in pairs.values()]
+    rows = connection.execute("SELECT artifact_id FROM evaluation_artifacts WHERE project_id=? AND artifact_type='eval_dataset'", (project_id,)).fetchall()
+    for row in rows:
+        dataset = _load(connection, project_id, row['artifact_id'], 'eval_dataset')
+        for entry in dataset['entries']:
+            nodes.append((('evaluation', dataset['dataset_id'], entry['revision_id']),
+                _load_fingerprint(connection, project_id, dataset['dataset_id'], entry),
+                entry['split'] in ('dev', 'test'), None))
+    parent = list(range(len(nodes)))
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    def union(i, j):
+        a, b = find(i), find(j)
+        if a != b:
+            parent[b] = a
+    for i, (_, fingerprint, _, group) in enumerate(nodes):
+        for j in range(i):
+            if (group is not None and group == nodes[j][3]) or _fingerprints_related(fingerprint, nodes[j][1]):
+                union(i, j)
+    protected = {find(i) for i, node in enumerate(nodes) if node[2]}
+    return {node[0] for i, node in enumerate(nodes) if find(i) in protected}
+
+
 def _related(a,b,docs_a=frozenset(),docs_b=frozenset()):
     if a.family_id==b.family_id or a.case_id==b.case_id or docs_a & docs_b: return True
     if a.conflict_case_id is not None and a.conflict_case_id==b.conflict_case_id: return True
@@ -197,6 +239,57 @@ def read_split(store, *, project_id, dataset_id, dataset_digest, split, use, act
         if canonical_sha256(dataset)!=dataset_digest or not store._gov_policy(connection,project_id).permits(actor_id,'read_evaluation','eval_dataset'):
             raise PersistenceError('GOVERNANCE_DENIED','dataset digest or actor invalid')
         return _read_validated(store,connection,dataset,split)
+
+
+def read_training_split(store, *, project_id, dataset_id, dataset_digest, actor_id):
+    """Read reviewed train cases with explicit training source permission.
+
+    Only fingerprints of protected cases are accessed. This is an input gate,
+    not approval to publish or train on the returned material.
+    """
+    with store._read_transaction() as connection:
+        return _read_training_split_connection(store, connection, project_id=project_id, dataset_id=dataset_id, dataset_digest=dataset_digest, actor_id=actor_id)
+
+
+def _read_training_split_connection(store, connection, *, project_id, dataset_id, dataset_digest, actor_id, revision_id=None):
+    from mason.contracts import PermissionPurpose, PermissionStatus, SourceStatus
+    from ..persistence.sqlite import _SPECS_BY_APPEND_ATTR
+    dataset = _load(connection, project_id, dataset_id, 'eval_dataset')
+    policy = store._gov_policy(connection, project_id)
+    if canonical_sha256(dataset) != dataset_digest or policy.digest_sha256 != dataset['policy_digest']:
+        raise PersistenceError('STALE_REVISION', 'dataset or governance policy changed')
+    if not policy.permits(actor_id, 'read_evaluation', 'eval_dataset'):
+        raise PersistenceError('GOVERNANCE_DENIED', 'actor cannot read dataset')
+    protected = _training_protected_groups(connection, project_id)
+    spec = _SPECS_BY_APPEND_ATTR['sources']
+    sources = store._fetch_all(connection, spec, project_id)
+    result = []
+    for entry in dataset['entries']:
+        if entry['split'] != 'train' or (revision_id is not None and entry['revision_id'] != revision_id):
+            continue
+        if ('evaluation', dataset_id, entry['revision_id']) in protected:
+            raise PersistenceError('STALE_REVISION', 'train family overlaps protected data')
+        case, rubric = _reviewed_case(store, connection, project_id, entry['revision_id'])
+        if case.digest_sha256 != entry['case_digest'] or rubric.digest_sha256 != entry['rubric_digest']:
+            raise PersistenceError('STALE_REVISION', 'train case or rubric changed')
+        from ..training_data.consent import require_case_consent
+        require_case_consent(connection, project_id, dataset_id, dataset_digest, case)
+        from ..gcai.permissions import permitted_statement
+        for statement_id in store._gov_revision_statements(connection, project_id, tuple(ref[0] for ref in case.principle_refs)):
+            permitted_statement(store, connection, project_id, statement_id, actor_id, 'training')
+        if not case.source_refs:
+            raise PersistenceError('GOVERNANCE_DENIED', 'training case requires source lineage')
+        for source_id, revision, digest in case.source_refs:
+            row = store._entity_row(connection, spec, project_id, (source_id, revision))
+            if row is None or row['digest_sha256'] != digest or any(s.source_id == source_id and s.source_revision != revision for s in sources):
+                raise PersistenceError('STALE_REVISION', 'training source changed')
+            source = store._load_spec_entity_from_row(spec, row)
+            if (source.status is not SourceStatus.ACCEPTED or not source.license or
+                    not any(p.purpose is PermissionPurpose.TRAINING and p.status is PermissionStatus.ALLOWED
+                            for p in source.permissions)):
+                raise PersistenceError('GOVERNANCE_DENIED', 'training source lacks license or permission')
+        result.append((case, rubric))
+    return tuple(result)
 
 
 def _read_validated(store,connection,dataset,split):

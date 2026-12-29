@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..errors import PersistenceError, PersistenceErrorCode
-from . import m0001_initial, m0002_assessments_gaps, m0003_normalization, m0004_conflicts, m0005_witnesses, m0006_governance, m0007_synthesis, m0008_releases, m0009_preferences, m0010_icai, m0011_gcai, m0012_active_learning, m0013_evaluation, m0014_judgments, m0015_inference, m0016_comparisons
+from . import m0001_initial, m0002_assessments_gaps, m0003_normalization, m0004_conflicts, m0005_witnesses, m0006_governance, m0007_synthesis, m0008_releases, m0009_preferences, m0010_icai, m0011_gcai, m0012_active_learning, m0013_evaluation, m0014_judgments, m0015_inference, m0016_comparisons, m0017_training_data
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -46,6 +46,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=m0014_judgments.VERSION, name=m0014_judgments.NAME, statements=m0014_judgments.STATEMENTS),
     Migration(version=m0015_inference.VERSION, name=m0015_inference.NAME, statements=m0015_inference.STATEMENTS),
     Migration(version=m0016_comparisons.VERSION, name=m0016_comparisons.NAME, statements=m0016_comparisons.STATEMENTS),
+    Migration(version=m0017_training_data.VERSION, name=m0017_training_data.NAME, statements=m0017_training_data.STATEMENTS),
 )
 
 CURRENT_PHYSICAL_SCHEMA_VERSION = max(item.version for item in MIGRATIONS)

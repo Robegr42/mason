@@ -72,6 +72,14 @@ class GovernanceStoreMixin:
 
     def _gov_target(self, connection, project_id, target_type, target_id):
         from ..persistence.sqlite import _SPECS_BY_APPEND_ATTR
+        if target_type == 'training_candidate':
+            from ..training_data.repository import validate_candidate
+            candidate = validate_candidate(self, connection, project_id, target_id)
+            return candidate, candidate.digest_sha256, None
+        if target_type == 'training_dataset':
+            from ..training_data.datasets import validate_dataset
+            manifest = validate_dataset(self, connection, project_id, target_id)
+            return manifest, manifest.digest_sha256, None
         if target_type == 'ablation_spec':
             from ..evaluation.repository import _load
             from ..evaluation.ablation import validate_ablation
@@ -720,9 +728,31 @@ class GovernanceStoreMixin:
     def _gov_target_authors(self, connection, task):
         from .artifacts import EditorialTransformation, StatementInput, CaseDecision
         authors=set()
-        if task.target_type in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec'):
+        if task.target_type in ('eval_case','eval_rubric','failure_attribution','case_alignment','pre_split_alignment','ablation_spec','training_candidate','training_dataset'):
             target,_,_=self._gov_target(connection,task.project_id,task.target_type,task.target_id)
             authors.add(target.author_id)
+            if task.target_type == 'training_candidate':
+                from ..preferences.models import PreferenceAnnotation
+                from ..preferences.service import _load
+                from ..evaluation.repository import _load as load_evaluation
+                case = load_evaluation(connection,task.project_id,target.to_dict()['case_revision_id'],'test_case_revision')
+                authors.add(case.author_id)
+                annotation_id = target.to_dict()['annotation_id']
+                if annotation_id is not None:
+                    authors.add(_load(connection,task.project_id,PreferenceAnnotation,annotation_id).actor_pseudonym)
+            if task.target_type == 'training_dataset':
+                from ..training_data.repository import _load_candidate
+                from ..preferences.models import PreferenceAnnotation
+                from ..preferences.service import _load
+                from ..evaluation.repository import _load as load_evaluation
+                for entry in target.to_dict()['entries']:
+                    candidate = _load_candidate(connection,task.project_id,entry['candidate_id'])
+                    authors.add(candidate.author_id)
+                    case = load_evaluation(connection,task.project_id,candidate.to_dict()['case_revision_id'],'test_case_revision')
+                    authors.add(case.author_id)
+                    annotation_id = candidate.to_dict()['annotation_id']
+                    if annotation_id is not None:
+                        authors.add(_load(connection,task.project_id,PreferenceAnnotation,annotation_id).actor_pseudonym)
         if task.target_type == 'case':
             case=self._gov_artifact(connection,task.project_id,task.target_id,CaseDecision)
             authors.add(case.actor_id)

@@ -1,5 +1,5 @@
 from mason.contracts.canonical import canonical_sha256
-from mason.constitution.evaluation.splits import create_dataset, read_split
+from mason.constitution.evaluation.splits import create_dataset, read_split, read_training_split
 from mason.constitution.persistence import PersistenceError
 from tests.constitution.fixtures import PROJECT_ID
 import tests.constitution.test_eval_cases as fixtures
@@ -16,6 +16,52 @@ class EvalSplitFixture(fixtures.EvalFixture):
         return cases,dataset
 
 class EvalSplitTests(EvalSplitFixture):
+    def test_training_case_consent_is_revision_bound_and_revocable(self):
+        from mason.constitution.training_data.consent import record_case_consent, require_case_consent
+        cases,dataset=self.create()
+        digest=canonical_sha256(dataset)
+        train_id=next(e['revision_id'] for e in dataset['entries'] if e['split']=='train')
+        test_id=next(e['revision_id'] for e in dataset['entries'] if e['split']=='test')
+        case=next(c for c in cases if c.revision_id==train_id)
+        kwargs=dict(project_id=PROJECT_ID,dataset_id='dataset',dataset_digest=digest,
+                    revision_id=train_id,actor_id='author',reason='uso de entrenamiento')
+        with self.assertRaises(PersistenceError):
+            record_case_consent(self.store,**{**kwargs,'revision_id':test_id},event_id='protected-consent',
+                                granted=True,expected_revision=self.rev())
+        record_case_consent(self.store,**kwargs,event_id='grant',granted=True,expected_revision=self.rev())
+        with self.store._read_transaction() as connection:
+            require_case_consent(connection,PROJECT_ID,'dataset',digest,case)
+        record_case_consent(self.store,**kwargs,event_id='withdraw',granted=False,expected_revision=self.rev())
+        with self.store._read_transaction() as connection, self.assertRaises(PersistenceError):
+            require_case_consent(connection,PROJECT_ID,'dataset',digest,case)
+
+    def test_training_group_protection_follows_unfrozen_bridges(self):
+        from dataclasses import replace
+        from mason.constitution.evaluation.splits import _training_protected_groups
+        from mason.constitution.preferences.service import register_batch
+        from tests.constitution.test_preferences import pair
+        cases,dataset=self.create()
+        test_id=next(e['revision_id'] for e in dataset['entries'] if e['split']=='test')
+        test_case=next(case for case in cases if case.revision_id==test_id)
+        first=replace(pair(101),family_id=test_case.family_id,scenario_id='bridge')
+        second=replace(pair(102),family_id='other-family',scenario_id='bridge')
+        register_batch(self.store,PROJECT_ID,(first,second),(),expected_revision=self.rev())
+        with self.store._read_transaction() as connection:
+            protected=_training_protected_groups(connection,PROJECT_ID)
+        self.assertIn(('preference',second.pair_id),protected)
+
+    def test_training_input_requires_authorized_source_and_never_opens_protected_cases(self):
+        from unittest.mock import patch
+        from mason.constitution.evaluation import splits
+        cases,dataset=self.create()
+        train_ids={entry['revision_id'] for entry in dataset['entries'] if entry['split']=='train'}
+        with patch.object(splits, '_reviewed_case', wraps=splits._reviewed_case) as reviewed:
+            with self.assertRaises(PersistenceError):
+                read_training_split(self.store,project_id=PROJECT_ID,dataset_id='dataset',
+                                    dataset_digest=canonical_sha256(dataset),actor_id='author')
+            self.assertTrue(reviewed.called)
+            self.assertTrue(all(call.args[3] in train_ids for call in reviewed.call_args_list))
+
     def test_reviewed_family_splits_and_test_gate(self):
         cases,dataset=self.create()
         self.assertEqual({entry['split'] for entry in dataset['entries']},{'train','dev','test'})

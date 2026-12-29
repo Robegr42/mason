@@ -7,8 +7,8 @@ from mason.contracts.canonical import canonical_sha256
 from ..core.fields import require_hash, require_id, require_text, require_version
 
 ROLES = frozenset({'maintainer', 'contributor', 'reviewer', 'ratifier', 'observer'})
-TARGETS = frozenset({'candidate', 'principle_revision', 'relation', 'conflict', 'draft', 'statement', 'case', 'normalization_suggestion', 'task', 'active_inquiry', 'eval_case', 'eval_rubric', 'eval_dataset', 'eval_protocol', 'failure_attribution', 'case_alignment', 'pre_split_alignment', 'ablation_spec'})
-ACTIONS = frozenset({'approve', 'reject', 'confirm_conflict', 'open_conflict', 'dismiss_conflict', 'resolve_conflict', 'activate_relation', 'assign_authority', 'validate_draft', 'prepare_ratification', 'ratify', 'activate_release', 'withdraw_release', 'submit_statement', 'edit', 'decide_case', 'answer_inquiry', 'submit_evaluation', 'build_eval_dataset', 'read_evaluation', 'freeze_eval_protocol', 'open_eval_test', 'export_evaluation'})
+TARGETS = frozenset({'candidate', 'principle_revision', 'relation', 'conflict', 'draft', 'statement', 'case', 'normalization_suggestion', 'task', 'active_inquiry', 'eval_case', 'eval_rubric', 'eval_dataset', 'eval_protocol', 'failure_attribution', 'case_alignment', 'pre_split_alignment', 'ablation_spec', 'training_candidate', 'training_dataset'})
+ACTIONS = frozenset({'approve', 'reject', 'confirm_conflict', 'open_conflict', 'dismiss_conflict', 'resolve_conflict', 'activate_relation', 'assign_authority', 'validate_draft', 'prepare_ratification', 'ratify', 'activate_release', 'withdraw_release', 'submit_statement', 'edit', 'decide_case', 'answer_inquiry', 'submit_evaluation', 'build_eval_dataset', 'read_evaluation', 'freeze_eval_protocol', 'open_eval_test', 'export_evaluation', 'submit_training', 'build_training_dataset', 'export_training', 'consume_training'})
 
 
 def _mapping(data, keys):

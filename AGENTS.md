@@ -71,3 +71,7 @@ Mantener el README y las especificaciones alineados con las decisiones aprobadas
 - CAI-20 incorpora protocolo y gate pareado de test, comparación de releases y ablaciones aprobadas, métricas y preferencias humanas separadas, atribuciones revisables y seguimiento local; migración física `0016`. El diseño controlado exige fuentes y revisiones exactas; las ablaciones solo omiten reglas aisladas sin excepciones ni restricciones duras. No hay tracker externo ni equivalencia semántica automática. Ver `docs/constitution/comparisons.md`.
 
 - Corpus lote 02 añade `mason/data/`: DocumentIR 1.0/1.1, snapshots canónicos, registro de extractores y resolución exacta de evidencia; ver `docs/data/document-ir.md`. No hay parsers reales ni adaptador de producción a Constitution.
+
+- CAI-21 añade candidatos y paquetes locales SFT/preferencias en `mason/constitution/training_data/`, consentimiento de casos, revisión CAI-10 y migración física `0017`; ver `docs/constitution/training-data.md`. La generación utiliza solo `FakeProvider`, el intercambio es provisional y no hay trainer ni compatibilidad de consumidor verificada.
+
+- CAI-22 añade un lector revalidado de paquetes CAI-21 y un consumidor local `MockTrainer` con run hijo en `RunStore`, sin migración física nueva; ver `docs/constitution/post-training-bridge.md`. No entrena modelos, no crea `EvalRun` ni verifica compatibilidad con un trainer real.

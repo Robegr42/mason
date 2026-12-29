@@ -8,7 +8,7 @@ from pathlib import Path
 from mason.constitution.persistence import SQLiteStore, PersistenceError
 from mason.constitution.preferences.models import ConsentEvent, PreferenceDatasetManifest
 from mason.constitution.preferences.service import register_batch, record_consent, list_annotations
-from mason.constitution.preferences.splits import create_dataset, read_split
+from mason.constitution.preferences.splits import create_dataset, read_split, read_training_split
 from tests.constitution.fixtures import PROJECT_ID, make_project
 from tests.constitution.test_preferences import pair, annotation
 
@@ -25,6 +25,28 @@ class PreferenceSplitTests(unittest.TestCase):
     def create(self, dataset_id='dataset-1', **kwargs):
         return create_dataset(self.store,PROJECT_ID,dataset_id,seed='fixed',actor_id='actor-1',
             expected_revision=self.store.get_state(PROJECT_ID).revision,**kwargs)
+
+    def test_training_reader_requires_current_training_consent(self):
+        from dataclasses import replace
+        with SQLiteStore(Path(self.temp.name)/'training.sqlite3') as store:
+            store.create_project(make_project())
+            votes=tuple(replace(item, purposes=('induction',)) for item in self.items)
+            register_batch(store, PROJECT_ID, self.pairs, votes, expected_revision=1)
+            manifest=create_dataset(store, PROJECT_ID, 'training', seed='seed', actor_id='actor-1',
+                                    expected_revision=store.get_state(PROJECT_ID).revision)
+            kwargs=dict(manifest_digest=manifest.digest_sha256, actor_id='actor-1')
+            self.assertEqual(read_training_split(store, PROJECT_ID, 'training', **kwargs), ())
+            target=next(item for item in votes if any(entry[0]==item.annotation_id and entry[3]=='train' for entry in manifest.entries))
+            event=ConsentEvent(project_id=PROJECT_ID,event_id='grant-training',annotation_id=target.annotation_id,
+                actor_pseudonym=target.actor_pseudonym,timestamp_utc='2026-12-25T02:00:00Z',
+                purposes=('induction','training'),visibility='project',withdrawn=False)
+            record_consent(store,event,expected_revision=store.get_state(PROJECT_ID).revision)
+            with self.assertRaises(PersistenceError):
+                read_training_split(store,PROJECT_ID,'training',**kwargs)
+            fresh=create_dataset(store,PROJECT_ID,'fresh',seed='seed',actor_id='actor-1',
+                                 expected_revision=store.get_state(PROJECT_ID).revision)
+            selected=read_training_split(store,PROJECT_ID,'fresh',manifest_digest=fresh.digest_sha256,actor_id='actor-1')
+            self.assertEqual([item.annotation_id for _,item in selected],[target.annotation_id])
 
     def test_group_integrity_determinism_and_test_gate(self):
         manifest=self.create()

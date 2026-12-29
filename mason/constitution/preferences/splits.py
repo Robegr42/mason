@@ -109,6 +109,31 @@ def read_split(store, project_id, dataset_id, *, manifest_digest, split, use, ac
                                       split=split, use=use, actor_id=actor_id, confirmatory=confirmatory, origin=origin)
 
 
+def read_training_split(store, project_id, dataset_id, *, manifest_digest, actor_id):
+    """Read eligible train annotations; this alone does not authorize export.
+
+    Source permissions, review, quality and release lineage must be checked by
+    the caller. Protected evaluation families are checked using fingerprints,
+    without opening the evaluation cases or their test split.
+    """
+    with store._read_transaction() as connection:
+        return _read_training_split_connection(store, connection, project_id, dataset_id, manifest_digest=manifest_digest, actor_id=actor_id)
+
+
+def _read_training_split_connection(store, connection, project_id, dataset_id, *, manifest_digest, actor_id):
+    items = _read_split_connection(store, connection, project_id, dataset_id,
+        manifest_digest=manifest_digest, split='train', use='generation', actor_id=actor_id)
+    from ..evaluation.splits import _training_protected_groups
+    protected = _training_protected_groups(connection, project_id)
+    result = []
+    for pair, annotation in items:
+        if ('preference', pair.pair_id) in protected:
+            _error('STALE_REVISION', 'training group overlaps a protected evaluation family')
+        if _may_read(store, connection, annotation, actor_id, 'training'):
+            result.append((pair, annotation))
+    return tuple(result)
+
+
 def _read_split_connection(store, connection, project_id, dataset_id, *, manifest_digest, split, use, actor_id, confirmatory=False, origin=None):
     """Read a previously checked split in the caller's existing transaction."""
     permitted = {'generation': 'train', 'selection': 'dev', 'confirmatory': 'test'}

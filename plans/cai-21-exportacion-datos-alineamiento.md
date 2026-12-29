@@ -1,6 +1,6 @@
 # CAI-21 — Datos de instrucción, SFT y preferencias
 
-**Estado:** planificado; no implementado.
+**Estado:** implementado y verificado offline. Ver `docs/constitution/training-data.md` para el contrato y sus límites reales.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §9.1, §11.4, §12.2, §13.3 y §17 (CAI-21); `CORPUS_PIPELINE_SPEC.md` §12.3 y contrato de grupos/contaminación. **Dependencias:** CAI-13 (preferencias y consentimiento), CAI-17 (splits/casos), CAI-20 (diagnóstico y control de regresión), y releases CAI-12. CAI-22 hará el puente con un consumidor real.
 
@@ -8,7 +8,7 @@
 
 Producir paquetes locales, versionados y revisados para `training_sft` y `training_preferences`, con ejemplos de crítica/revisión y pares contrastivos cuando su procedencia y autorización lo permitan. El paquete debe explicar qué se incluyó, qué se descartó y por qué; no invoca entrenamiento ni declara alineamiento por sí mismo.
 
-En el checkout no existen `mason.data`, un generador sintético compartido, un trainer ni un schema SFT/DPO consumido por Mason. El README los describe como visión. CAI-13 conserva pares A/B, anotaciones, finalidad `training` y retiradas, pero `create_dataset` solo congela propósitos `induction`/`evaluation`; sus lecturas `train` no conceden permiso de entrenamiento. CAI-17 separa casos `train/dev/test`; CAI-19 produce `EvalRun` de `dev/test`, por lo que sus respuestas y críticas **no** se pueden renombrar como training. CAI-20 podría contener diagnósticos derivados de test y tampoco los habilita para entrenamiento. La versión física actual es `0015`; CAI-20 propone `0016` y este lote debe confirmar el siguiente número libre.
+Al iniciar este lote, el checkout ya contenía `mason.data` con DocumentIR, snapshots y resolución de evidencia, pero no un generador sintético compartido, un trainer ni un schema SFT/DPO consumido por Mason. El README describe estos últimos como visión. CAI-13 conserva pares A/B, anotaciones, finalidad `training` y retiradas, pero `create_dataset` solo congela propósitos `induction`/`evaluation`; sus lecturas `train` no conceden permiso de entrenamiento. CAI-17 separa casos `train/dev/test`; CAI-19 produce `EvalRun` de `dev/test`, por lo que sus respuestas y críticas **no** se pueden renombrar como training. CAI-20 puede contener diagnósticos derivados de test y tampoco los habilita para entrenamiento. La versión física de partida era `0016`; CAI-21 añade `0017`.
 
 ## Impacto arquitectónico y contratos
 

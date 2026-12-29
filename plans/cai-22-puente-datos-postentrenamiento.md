@@ -1,6 +1,6 @@
 # CAI-22 — Puente de datos constitucionales a postentrenamiento
 
-**Estado:** planificado; no implementado.
+**Estado:** implementado como puente local con `MockTrainer`; ver `docs/constitution/post-training-bridge.md` para contrato y límites.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §12.2, §13.2, §14 y §17 (CAI-22); `CORPUS_PIPELINE_SPEC.md` §12.3. **Dependencia:** CAI-21 debe entregar paquetes SFT/preferencias con esquema, permisos y splits verificables. CAI-20 aporta reportes de comparación para evaluación posterior, no etiquetas de entrenamiento.
 
@@ -8,7 +8,7 @@
 
 Conectar los paquetes de CAI-21 con el futuro consumidor de Synthetic Data & Post-training de Mason mediante un contrato de lectura y una demostración offline con entrenador falso. El puente reproduce configuración e IDs, registra el resultado y permite evaluar posteriormente un modelo adaptado sin ejecutar entrenamiento en la suite normal.
 
-El checkout actual solo tiene `mason.chat`, `merge`, un exportador de modelo incompleto y comandos constitucionales. No existen `mason.data`, `mason run`, Task API ni tracker nativo pese a las referencias del README. CAI-21 planifica un esquema local de intercambio; no debe afirmarse compatibilidad con un consumidor que todavía no existe. SQLite/RunStore constitucionales son la fuente actual de manifests y runs.
+Al iniciar el lote, el checkout ya contenía `mason.data` con DocumentIR y CAI-21 implementado sin commit, con un esquema local de intercambio SFT/preferencias. Siguen ausentes `mason run`, Task API, un trainer y un tracker externo pese a las referencias del README. SQLite/RunStore constitucionales son la fuente actual de manifiestos y runs. El puente prueba ese contrato local sin afirmar compatibilidad con un trainer que todavía no existe.
 
 ## Impacto arquitectónico y contratos
 
