@@ -93,3 +93,11 @@ La revisión de integridad de CAI-20 refuerza los vínculos de apertura y lectur
 CAI-21 añade consentimiento de casos para entrenamiento, lectores `train`, candidatos de preferencias y generación sintética con juez, revisión humana, manifiestos y exportación local atómica con procedencia. La migración física es `0017`; ver [datos de entrenamiento](training-data.md). La suite offline final pasó 392 pruebas con Python 3.13 y `ResourceWarning` como error; también pasaron `compileall`, `uv lock --check --offline` y `git diff --check`. No existe trainer ni compatibilidad con un consumidor real verificada.
 
 CAI-22 añade lectura local revalidada de paquetes CAI-21, permiso explícito `consume_training` y un `MockTrainer` determinista que registra un run hijo en `RunStore`. No hay trainer, Task API ni tracker externo. El mock no crea `EvalRun` ni modelo adaptado; ver [puente de postentrenamiento](post-training-bridge.md). No se necesita una migración posterior a `0017` para este puente. La suite offline completa pasó 397 pruebas con Python 3.13 y `ResourceWarning` como error; también pasaron `compileall`, `uv lock --check --offline` y `git diff --check`.
+
+## CAI-23
+
+Formalización proposicional finita con traducciones revisadas sobre revisiones exactas, resultados e hipótesis append-only con CAS, testigos CAI-09 y casos humanos opcionales. La migración física es `0018`. La selección por grafo se deriva de casos autorizados `train/dev`, conserva reglas vinculantes, precedencias y excepciones, y permite una comparación pareada CAI-20 sobre una selección congelada y revisada. La cobertura mide referencias de casos; los resultados formales y sintéticos no demuestran fidelidad semántica ni establecen autoridad. Los contratos y límites están en [formalización](formalization.md).
+
+Antes de renumerar, la suite offline pasó 392 pruebas con Python 3.13 y `ResourceWarning` como error. Después de renumerar a `0018`, pasaron juntas 29 pruebas focalizadas de migraciones, formalización, testigos y selección, incluida la prueba añadida después de la suite; no se repitió la suite completa. `compileall`, `uv lock --check --offline` y `git diff --check` pasaron tras renumerar.
+
+La integración con CAI-21/22 conserva las migraciones `0017` y `0018` en ese orden. La verificación conjunta del esquema se registra al finalizar la integración de los lotes.

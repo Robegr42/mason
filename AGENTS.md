@@ -75,3 +75,5 @@ Mantener el README y las especificaciones alineados con las decisiones aprobadas
 - CAI-21 añade candidatos y paquetes locales SFT/preferencias en `mason/constitution/training_data/`, consentimiento de casos, revisión CAI-10 y migración física `0017`; ver `docs/constitution/training-data.md`. La generación utiliza solo `FakeProvider`, el intercambio es provisional y no hay trainer ni compatibilidad de consumidor verificada.
 
 - CAI-22 añade un lector revalidado de paquetes CAI-21 y un consumidor local `MockTrainer` con run hijo en `RunStore`, sin migración física nueva; ver `docs/constitution/post-training-bridge.md`. No entrena modelos, no crea `EvalRun` ni verifica compatibilidad con un trainer real.
+
+- CAI-23 añade formalización proposicional finita revisada y selección candidata por grafo en `mason/constitution/formalization/` y `mason/constitution/graph/`, con migración física `0018` y comparación pareada CAI-20. La fidelidad es revisión humana local; los resultados no establecen consistencia de la prosa ni crean autoridad. La proyección usa casos `train/dev` autorizados y la selección se congela antes de test. Ver `docs/constitution/formalization.md`.

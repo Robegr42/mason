@@ -719,6 +719,13 @@ class SQLiteStore(GovernanceStoreMixin, JudgmentStoreMixin, InferenceStoreMixin)
             rows = connection.execute(f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}", (project_id,)).fetchall()
             if rows:
                 sections[table] = [dict(row) for row in rows]
+        formalization = {}
+        for table, key in (("formalization_results", "result_id"),):
+            rows = connection.execute(f"SELECT {key}, digest_sha256 FROM {table} WHERE project_id=? ORDER BY {key}", (project_id,)).fetchall()
+            if rows:
+                formalization[table] = [dict(row) for row in rows]
+        if formalization:
+            sections["formalization"] = formalization
         payload = {
             "project_id": project_id,
             "revision": project_row["revision"],

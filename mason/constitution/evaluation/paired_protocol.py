@@ -23,7 +23,7 @@ class PairedProtocol:
                   'tie_rule','missing_rule','design','comparison_kind'}
         if (set(data) != fields or data['record_type'] != 'paired_protocol' or data['schema_version'] != '1.0'
                 or canonical_json_bytes(data) != self.canonical or data['design'] not in ('controlled','end_to_end')
-                or data['comparison_kind'] not in ('releases','ablation')):
+                or data['comparison_kind'] not in ('releases','ablation','graph_selection')):
             raise ValueError('invalid paired protocol')
         for name in ('project_id','paired_protocol_id','actor_id'):
             require_id(data[name], name)
@@ -38,7 +38,7 @@ class PairedProtocol:
         if _comparison_kind(configs[0], configs[1]) != data['comparison_kind']:
             raise ValueError('comparison kind differs from configs')
         refs = data['alignment_refs']
-        if type(refs) is not list or (data['comparison_kind'] == 'releases' and not refs) or (data['comparison_kind'] == 'ablation' and refs) or any(type(ref) is not list or len(ref) != 2 for ref in refs):
+        if type(refs) is not list or (data['comparison_kind'] == 'releases' and not refs) or (data['comparison_kind'] in ('ablation','graph_selection') and refs) or any(type(ref) is not list or len(ref) != 2 for ref in refs):
             raise ValueError('alignment refs required')
         if len({ref[0] for ref in refs}) != len(refs):
             raise ValueError('duplicate alignment reference')
@@ -64,9 +64,13 @@ def _comparison_kind(left, right):
     if same_release and same_dataset:
         left_ablation = left.versions.get('ablation_spec_id') is not None
         right_ablation = right.versions.get('ablation_spec_id') is not None
-        if left_ablation == right_ablation:
-            raise PersistenceError('REFERENCE_MISMATCH', 'ablation comparison requires exactly one variant')
-        return 'ablation'
+        left_graph = left.versions.get('graph_selection_id') is not None
+        right_graph = right.versions.get('graph_selection_id') is not None
+        if left_ablation != right_ablation and not (left_graph or right_graph):
+            return 'ablation'
+        if left_graph != right_graph and not (left_ablation or right_ablation):
+            return 'graph_selection'
+        raise PersistenceError('REFERENCE_MISMATCH', 'comparison requires exactly one approved variant')
     if same_release or same_dataset:
         raise PersistenceError('REFERENCE_MISMATCH', 'release comparison requires distinct release-bound datasets')
     return 'releases'
@@ -85,7 +89,7 @@ def _comparable(left, right, design):
             left.protocol_budget != right.protocol_budget or
             left.allow_remote_processing != right.allow_remote_processing):
         raise PersistenceError('REFERENCE_MISMATCH', 'models, settings, seeds, arms, metrics and budgets must match')
-    omit = {'ablation_spec_id','ablation_spec_digest'} if kind == 'ablation' else set()
+    omit = ({'ablation_spec_id','ablation_spec_digest'} if kind == 'ablation' else {'graph_selection_id','graph_selection_digest'} if kind == 'graph_selection' else set())
     left_versions = {key:value for key,value in left.versions.items() if key not in omit}
     right_versions = {key:value for key,value in right.versions.items() if key not in omit}
     if design == 'controlled' and (left.arm_sources != right.arm_sources or left.policy != right.policy or left_versions != right_versions):
@@ -94,7 +98,7 @@ def _comparable(left, right, design):
 
 
 def _verify_alignments(store, connection, protocol, left_dataset, right_dataset):
-    if protocol['comparison_kind'] == 'ablation':
+    if protocol['comparison_kind'] in ('ablation','graph_selection'):
         if protocol['alignment_refs'] or canonical_sha256(left_dataset) != canonical_sha256(right_dataset):
             raise PersistenceError('REFERENCE_MISMATCH', 'ablation requires the exact same dataset and no mapping')
         return
@@ -150,6 +154,10 @@ def freeze_paired_protocol(store, *, project_id, paired_protocol_id, left_config
         from .ablation import approved_ablation_snapshot
         approved_ablation_snapshot(store, project_id, left_config, left_release, allow_paired_test=True)
         approved_ablation_snapshot(store, project_id, right_config, right_release, allow_paired_test=True)
+    if comparison_kind == 'graph_selection':
+        from ..graph.frozen_selection import approved_graph_snapshot
+        approved_graph_snapshot(store, project_id, left_config, left_release, allow_paired_test=True)
+        approved_graph_snapshot(store, project_id, right_config, right_release, allow_paired_test=True)
     if design == 'controlled':
         left_origins = {r['principle_id']: r['origin'] for r in left_release.snapshot['revisions']}
         right_origins = {r['principle_id']: r['origin'] for r in right_release.snapshot['revisions']}
@@ -224,6 +232,10 @@ def open_paired_test_once(store, *, project_id, paired_protocol_id, paired_proto
         from .ablation import approved_ablation_snapshot
         for config, release in zip(configs, releases):
             approved_ablation_snapshot(store, project_id, config, release, allow_paired_test=True)
+    if initial['comparison_kind'] == 'graph_selection':
+        from ..graph.frozen_selection import approved_graph_snapshot
+        for config, release in zip(configs, releases):
+            approved_graph_snapshot(store, project_id, config, release, allow_paired_test=True)
     if _comparable(configs[0], configs[1], initial['design']) != initial['comparison_kind']:
         raise PersistenceError('REFERENCE_MISMATCH', 'comparison kind differs')
     bindings = []

@@ -1730,6 +1730,8 @@ class _Runner:
                 "release_digest": self.config.release_digest,
                 "experimental_ablation_id": self.config.versions.get("ablation_spec_id"),
                 "experimental_ablation_digest": self.config.versions.get("ablation_spec_digest"),
+                "graph_selection_id": self.config.versions.get("graph_selection_id"),
+                "graph_selection_digest": self.config.versions.get("graph_selection_digest"),
                 "protocol_digest": self.config.protocol_digest,
                 "dataset_digest": self.config.dataset_digest,
                 "case_count": len(self.cases),
@@ -1930,6 +1932,12 @@ def run_inference_evaluation(
     paired_gate_open = _require_paired_gate_if_reserved(store, project_id, config)
     from ..evaluation.ablation import approved_ablation_snapshot
     effective_snapshot, ablation = approved_ablation_snapshot(store, project_id, config, release, allow_paired_test=paired_gate_open)
+    from ..graph.frozen_selection import approved_graph_snapshot
+    graph_snapshot, graph_selection = approved_graph_snapshot(store, project_id, config, release, allow_paired_test=paired_gate_open)
+    if ablation is not None and graph_selection is not None:
+        raise PersistenceError('REFERENCE_MISMATCH', 'ablation and graph selection cannot be combined')
+    if graph_selection is not None:
+        effective_snapshot = graph_snapshot
 
     split = config.split
     case_set_digest = _case_set_digest(dataset, split)
@@ -2130,6 +2138,8 @@ def run_inference_evaluation(
     )
     if ablation is not None:
         runner._diag(f'experimental_ablation:{ablation.ablation_id}:{ablation.digest_sha256}')
+    if graph_selection is not None:
+        runner._diag(f'graph_selection:{graph_selection.to_dict()["selection_id"]}:{graph_selection.digest_sha256}')
     abort: _RunAbort | None = None
     try:
         for arm in config.arms:

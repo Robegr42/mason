@@ -1,6 +1,6 @@
 # CAI-23 — Formalización parcial, testigos y selección por grafo
 
-**Estado:** extensión opcional planificada; no implementada. No bloquea el harness CAI-20 ni el puente CAI-22.
+**Estado:** implementación verificada offline; extensión opcional. No bloquea el harness CAI-20 ni el puente CAI-22. El lenguaje implementado y sus límites se describen en `docs/constitution/formalization.md`.
 
 **Fuente:** `MASON_CONSTITUTIONAL_AI_SPEC.md` §2 (P2T/WIRE/C3AI), §7.1–7.4, §11.5–11.8 y §17 (CAI-23). **Dependencias funcionales:** conflictos/testigos CAI-09 y evaluación/ablaciones CAI-20. Confirmar su estado final antes de iniciar.
 
@@ -52,3 +52,9 @@ El IR guarda lenguaje natural, ámbito, condiciones, excepciones y relaciones; C
 - C3AI puede optimizar una métrica y empeorar otra; no retirar normas protegidas ni inferir causalidad de proyectos o muestras pequeñas.
 
 **Criterio de terminado:** formalizaciones revisadas y acotadas con resultados honestos y testigos trazables; selección por grafo comparada sin pérdida silenciosa de normas vinculantes.
+
+
+**Verificación de implementación:** antes de renumerar, suite offline Python 3.13 con `ResourceWarning` como error: 392 pruebas aprobadas; tras renumerar, 29 pruebas focalizadas aprobadas juntas, incluida la prueba adicional del enlace entre formalizaciones y testigo CAI-09. No se repitió la suite completa tras la renumeración. Los resultados sintéticos verifican contratos, no eficacia ni fidelidad semántica real.
+
+
+**Integración pendiente:** CAI-21 reserva `0017`; CAI-23 usa `0018`. Este worktree salta de `0016` a `0018` y sus bases son solo de prueba. Incorporar CAI-21 y verificar 16→17→18 antes de integrar; la compatibilidad conjunta no está probada.
