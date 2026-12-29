@@ -59,7 +59,7 @@ La cobertura se registra en un diagnóstico `PDF_COVERAGE` de severidad `INFO` c
   "engine": "pypdf",
   "engine_version": "7.1.0",
   "mode": "plain",
-  "policy_version": "pdf-basic-coverage-1.0",
+  "policy_version": "pdf-basic-coverage-1.1",
   "total_pages": 2,
   "pages_with_text": 1,
   "pages_empty": 0,
@@ -87,12 +87,13 @@ El número de caracteres es una métrica de cobertura, no prueba de fidelidad. E
 | --- | --- | --- | --- |
 | `text` | Texto extraído con al menos un carácter utilizable no control | Sin diagnóstico de página; bloque `pdf_page` | No; extraída |
 | `empty` | Sin texto, sin imágenes y sin operaciones de contenido (o solo espacios) | `PDF_PAGE_EMPTY` (`INFO`) | No; página vacía legítima |
-| `image_only` | Sin texto; XObject `/Subtype /Image` o imagen inline en el contenido | `PDF_PAGE_IMAGE_ONLY` (`WARNING`) | Sí |
+| `image_only` | Sin texto; operador `Do` que usa un XObject `/Subtype /Image`, o imagen inline en el contenido | `PDF_PAGE_IMAGE_ONLY` (`WARNING`) | Sí |
 | `vector_only` | Sin texto ni imágenes; operaciones de dibujo sin operadores de texto | `PDF_PAGE_VECTOR_ONLY` (`WARNING`) | Sí |
-| `uncertain` | Recursos/contenido no inspeccionables, operadores de texto sin texto utilizable o texto con solo caracteres inutilizables | `PDF_PAGE_UNCERTAIN` (`WARNING`) | Sí |
+| `uncertain` | Recursos/contenido no inspeccionables, XObject invocado no resoluble o Form XObject de contenido desconocido, operadores de texto sin texto utilizable o texto con solo caracteres inutilizables | `PDF_PAGE_UNCERTAIN` (`WARNING`) | Sí |
 | `failed` | Excepción aislada al obtener/extraer texto de la página | `PDF_PAGE_EXTRACTION_FAILED` (`ERROR`) | Sí |
 
 - **Página vacía:** solo se considera `empty` con evidencia de ausencia de operaciones/imágenes; una página vacía legítima en un documento con texto no fuerza parcialidad. No se usa como prueba automática de escaneo.
+- Una imagen declarada en `/Resources/XObject` pero nunca invocada con `Do` no cuenta como contenido de página. Esta corrección usa la política `pdf-basic-coverage-1.1`, por lo que cambia la identidad de revisión aunque el texto extraído no cambie.
 - **Documento mixto:** si hay texto en alguna página y alguna página material (`image_only`, `vector_only`, `uncertain` o `failed`), la revisión es `partial=True`, los bloques de texto conservan sus páginas y cada página material lleva un bloque hoja parcial `kind="pdf_page"` sin texto con su localizador, página y atributos de estado/motivo. Se añade `PDF_PARTIAL_EXTRACTION` (`WARNING`).
 - **Gate:** el pipeline rechaza por defecto una revisión parcial con `PARTIAL_DOCUMENT`. Con `allow_partial_documents: true`, la revisión parcial se conserva en `SnapshotStore` y el reporte la marca `not_assigned`/`PARTIAL_DOCUMENT`; nunca se exporta al corpus de entrenamiento ni obtiene split. Calidad, permisos, `verify_run` y vistas siguen aplicándose.
 - **Sin capa textual:** si ninguna página tiene texto utilizable, el extractor no fabrica texto y devuelve `FAILED`. Si hay páginas con imagen/trazado/vacías o una mezcla con páginas fallidas, el primer diagnóstico es `PDF_NO_TEXT_LAYER`; si todas las páginas fallaron al procesarse, `DOCUMENT_CORRUPTED`. No se crea snapshot ni bloque a partir de metadatos o imágenes.
@@ -127,13 +128,13 @@ Todos los errores de límite del parser se traducen a `RESOURCE_LIMIT` sin docum
 - pipeline con `SnapshotStore`, permisos, split nulo, rechazo por parcialidad, `allow_partial_documents`, `verify_run` y ausencia de texto rechazado en JSONL;
 - import ligero sin `pypdf`.
 
-Resultado con Python 3.13.12: la suite `tests/data` pasa **116 pruebas** (106 previas + 10 de PDF). `uv lock --check --offline` y `git diff --check` se verificaron tras el cambio. No se ejecutó la suite Constitution, OCR, renderizado, red, modelos ni PDFs externos.
+Resultado con Python 3.13.12 tras la estabilización XML/PDF: la suite `tests/data` pasa **118 pruebas** (108 fuera de `test_pdf.py` y 10 de PDF) con dependencias de prueba en caché y `uv --offline`. `uv lock --check --offline` y `git diff --check` también pasaron. No se ejecutaron OCR, renderizado, red, modelos ni PDFs externos.
 
 ## Límites y decisiones pendientes
 
 - **No implementado en este lote:** OCR, visión, renderizado, extracción de imágenes, modelos, red; backends alternativos (`pypdfium2`, `pdfminer.six`, Poppler/PDFBox/PyMuPDF), fallback, reparación (`qpdf`/`pikepdf`), resolución CID/CMap/`ToUnicode`/fuentes, layout geométrico, columnas/tablas, rotación reconstruida por geometría, compresión de texto o metadatos como contenido, y PDFs protegidos. `rotation` se registra, pero no se reordena el texto.
 - `pypdf` no demuestra fidelidad de Unicode, orden de lectura, tablas o geometría; el texto disponible se conserva sin reparación y la cobertura solo mide páginas/caracteres, no corrección semántica.
-- La política de materialidad es conservadora y binaria: un `image_only`, `vector_only`, `uncertain` o `failed` en un documento con texto lo marca parcial; una página `empty` sin operaciones no lo hace. **Decisión pública pendiente:** calibrar un umbral de cobertura material y la política exacta de páginas vacías con un corpus autorizado más amplio; la propuesta actual es la regla conservadora descrita, sin ratios heurísticos.
+- La política de materialidad es conservadora y binaria: un `image_only`, `vector_only`, `uncertain` o `failed` en un documento con texto lo marca parcial; una página `empty` sin operaciones no lo hace. El mantenedor decidió conservar este gate sin umbral numérico porque no hay corpus PDF autorizado y etiquetado por página para calibrarlo. La política exacta de páginas vacías podrá revisarse cuando exista esa evidencia.
 - Los límites de CPU/memoria están acotados por configuración del parser, pero no existe timeout duro de CPU ni aislamiento en proceso separado en este lote; si se aceptan PDFs no confiables a gran escala, debe revisarse el aislamiento y medirse memoria/tiempo con corpus hostil representativo. No se afirma un benchmark de rendimiento ni equivalencia entre motores.
 - No se valida autenticidad/firma digital del PDF, ni se interpreta permiso de entrenamiento/publicación desde la extracción. La calidad de contenido sigue sin calibrar; `verify_run` verifica integridad, no veracidad.
 - El lock incorpora `pypdf` 7.1.0 con URL/hash de rueda y sdist de la caché offline; su lock actualizado no añade dependencias transitivas. Cualquier cambio de versión mayor debe revisar `Configuration`/límites y esta documentación.

@@ -308,6 +308,31 @@ class PdfExtractorTests(unittest.TestCase):
         self.assertEqual(empty_diag.locator, "pdf:page[2]")
         self.assertEqual(empty_diag.severity.value, "info")
 
+        unused_image = build_pdf([
+            {"content": _text_content("Pagina con texto")},
+            {"content": b"", "image": True},
+        ])
+        unused_result = PdfExtractor().extract(make_source(unused_image))
+        self.assertEqual(unused_result.state, ExtractionState.COMPLETE)
+        unused_coverage = next(
+            d for d in unused_result.diagnostics if d.code == "PDF_COVERAGE"
+        ).details["coverage"]
+        self.assertEqual(unused_coverage["pages_empty"], 1)
+        self.assertEqual(unused_coverage["pages_image_only"], 0)
+        self.assertEqual(unused_coverage["pages"][1]["has_images"], False)
+
+        unresolved_xobject = build_pdf([
+            {"content": _text_content("Pagina con texto")},
+            {"content": b"/Unknown Do", "image": True},
+        ])
+        unresolved_result = PdfExtractor().extract(make_source(unresolved_xobject))
+        self.assertEqual(unresolved_result.state, ExtractionState.PARTIAL)
+        unresolved_coverage = next(
+            d for d in unresolved_result.diagnostics if d.code == "PDF_COVERAGE"
+        ).details["coverage"]
+        self.assertEqual(unresolved_coverage["pages_uncertain"], 1)
+        self.assertEqual(unresolved_coverage["pages_image_only"], 0)
+
         mixed = build_pdf([
             {"content": _text_content("Parte legible")},
             {"content": b"q 100 0 0 100 0 0 cm /Im0 Do Q", "image": True},

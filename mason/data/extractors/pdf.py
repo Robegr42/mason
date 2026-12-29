@@ -21,7 +21,7 @@ from mason.data.document import (Block, Diagnostic, Document, ExtractionResult,
 
 PDF_ENGINE = "pypdf"
 PDF_MODE = "plain"
-PDF_POLICY_VERSION = "pdf-basic-coverage-1.0"
+PDF_POLICY_VERSION = "pdf-basic-coverage-1.1"
 PDF_COVERAGE_SCHEMA_VERSION = "1.0"
 PDF_PAGE_KIND = "pdf_page"
 
@@ -209,7 +209,7 @@ def _page_evidence(page, dictionary_object, null_object) -> dict[str, object]:
     has_images = False
     has_content = False
     has_text_ops = False
-    resources = None
+    xobjects = None
     try:
         resources = page.get_inherited("/Resources", None)
     except Exception:
@@ -227,13 +227,7 @@ def _page_evidence(page, dictionary_object, null_object) -> dict[str, object]:
                     xobjects = resources.get("/XObject")
                     if xobjects is not None and not isinstance(xobjects, null_object):
                         xobjects = xobjects.get_object()
-                        if isinstance(xobjects, dictionary_object):
-                            for value in xobjects.values():
-                                item = value.get_object()
-                                if (isinstance(item, dictionary_object)
-                                        and item.get("/Subtype") == "/Image"):
-                                    has_images = True
-                        else:
+                        if not isinstance(xobjects, dictionary_object):
                             uncertain = True
                 except Exception:
                     uncertain = True
@@ -245,9 +239,29 @@ def _page_evidence(page, dictionary_object, null_object) -> dict[str, object]:
             operations = contents.operations
             if operations:
                 has_content = True
-                for _operands, operator in operations:
+                for operands, operator in operations:
                     if operator in _IMAGE_OPERATORS:
                         has_images = True
+                    elif operator == b"Do":
+                        try:
+                            if (not isinstance(xobjects, dictionary_object)
+                                    or len(operands) != 1):
+                                uncertain = True
+                                continue
+                            reference = xobjects.get(operands[0])
+                            if reference is None:
+                                uncertain = True
+                                continue
+                            item = reference.get_object()
+                            if not isinstance(item, dictionary_object):
+                                uncertain = True
+                            elif item.get("/Subtype") == "/Image":
+                                has_images = True
+                            else:
+                                # A Form XObject can draw images or text itself.
+                                uncertain = True
+                        except Exception:
+                            uncertain = True
                     elif operator in _TEXT_OPERATORS:
                         has_text_ops = True
     except Exception:
