@@ -1,6 +1,6 @@
 # CAI-26 — Web local con paridad de capacidades implementadas
 
-**Estado:** tarea futura planificada por decisión del mantenedor del 2026-12-29. Se aborda después del flujo CLI de CAI-25. **Producto:** web local para una persona, con todas las capacidades operativas que estén realmente implementadas al comenzar el lote. **Multiusuario y autenticación de red:** diferidos; una selección local de actor no autentica personas.
+**Estado:** implementado con límites sobre CAI-25 integrado en `1760ef8`. **Producto:** web local para una persona, con comandos existentes, revisión dedicada y banco avanzado de servicios de aplicación. **Multiusuario y autenticación de red:** diferidos; una selección local de actor no autentica personas.
 
 **Fuente de verdad:** checkout, pruebas y contratos vigentes al iniciar CAI-26; `README.md` y las especificaciones describen también propuestas. El inventario inicial debe verificarse en código. CAI-25 aporta el recorrido CLI de revisión, pero la web cubre Mason en su conjunto, no solo la constitución.
 
@@ -41,3 +41,13 @@ El objetivo de «todas las funcionalidades» se mide por **flujos utilizables**,
 - La revisión, disenso y ratificación siguen siendo humanos y separados; los flujos se usan con teclado y mensajes de error legibles.
 
 **Decisiones para el inicio de CAI-26:** framework/ADR, matriz exacta según el checkout de ese momento, y excepciones expresas si una capacidad operativa no cabe en la primera entrega. La necesidad de web local ya quedó decidida; multiusuario permanece fuera de alcance.
+
+## Entrega implementada
+
+- `mason web` usa `ThreadingHTTPServer` sin dependencias nuevas, ligado a `127.0.0.1`, con raíz de archivos explícita. Ver `docs/web/adr-0001-local-web.md`.
+- La interfaz presenta proyectos visibles por rol local, cola y detalle CAI-25, comandos Mason con formularios, catálogo avanzado de servicios Python y trabajos con salida acotada y cancelación. Los procesos de trabajo usan modo offline. Ver `docs/web/usage.md`.
+- El inventario congelado y el estado real están en `docs/web/parity.md`. Los métodos directos de `SQLiteStore` figuran como infraestructura bloqueada, porque no aplican por sí solos todos los controles de aplicación; `export` sigue como stub.
+- Host/Origin/CSRF, confirmación de ejecución, límites de petición/salida, rutas nombradas bajo raíz local y renderizado textual conservan la frontera de uso local. Las llamadas de revisión siguen pasando por CAI-25, incluida su denegación de contenido test.
+- El catálogo no equivale a una validación semántica de cada combinación de argumentos de servicio. La base y el proceso permanecen bajo control del operador local; no hay autenticación, ACL de red ni garantía de aislamiento frente a otros procesos del equipo.
+
+**Verificación final:** 445 pruebas de la suite offline aprobadas con Python 3.13 y `ResourceWarning` como error (1557.869 s); 10 pruebas nuevas en `tests/test_web.py`. Pasaron `compileall`, `node --check` del cliente, `uv lock --check --offline`, `git diff --check` y la construcción offline de la wheel, que incluye los tres assets web. No se cargaron pesos ni se usaron servicios remotos.
