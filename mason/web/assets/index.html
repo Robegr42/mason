@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Mason · Web local</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Saltar al contenido</a>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">M</span><div><strong>Mason</strong><small>Web local · una persona</small></div></div>
+    <div class="top-state"><span class="state-dot" id="connection-dot" aria-hidden="true"></span><span id="connection-label">Conectando…</span></div>
+  </header>
+  <div class="shell">
+    <nav class="sidebar" aria-label="Secciones principales">
+      <button type="button" data-view="overview" aria-current="page">Inicio</button>
+      <button type="button" data-view="review">Revisión</button>
+      <button type="button" data-view="operations">Operaciones</button>
+      <button type="button" data-view="jobs">Trabajos</button>
+      <button type="button" data-view="help">Ayuda</button>
+      <div class="sidebar-note">Actor local seleccionado<br><strong>Sin autenticación de red</strong></div>
+    </nav>
+    <main id="content" tabindex="-1">
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+      <section id="view-overview" class="view">
+        <div class="page-heading"><p class="eyebrow">Espacio de trabajo</p><h1>Constitución y modelos, desde localhost</h1><p>Selecciona una base, proyecto y actor local. Las acciones usan los servicios existentes de Mason.</p></div>
+        <div class="card context-card">
+          <h2>Contexto local</h2>
+          <div class="context-grid">
+            <label>Base SQLite dentro de la raíz <input id="database" type="text" autocomplete="off" value="mason.sqlite" placeholder="mason.sqlite"></label>
+            <label>Proyecto <input id="project" type="text" autocomplete="off" placeholder="ID del proyecto"></label>
+            <label>Actor local <input id="actor" type="text" autocomplete="off" placeholder="ID del actor"></label>
+          </div>
+          <div class="actions"><button id="load-projects" type="button" class="primary">Ver proyectos autorizados</button><span id="workspace-root" class="quiet"></span></div>
+          <div id="projects" class="project-grid" aria-live="polite"></div>
+        </div>
+        <div class="quick-grid">
+          <article class="card"><span class="card-index">01</span><h2>Revisión humana</h2><p>Consulta tareas, evidencia, disenso y vigencia. Una decisión requiere actor y revisión esperada.</p><button type="button" data-go="review">Abrir revisión</button></article>
+          <article class="card"><span class="card-index">02</span><h2>Capacidades existentes</h2><p>Formularios para comandos Mason y banco avanzado para servicios Python y repositorio.</p><button type="button" data-go="operations">Explorar operaciones</button></article>
+          <article class="card"><span class="card-index">03</span><h2>Ejecuciones locales</h2><p>Las operaciones largas corren fuera de la petición HTTP. Su resultado web es temporal.</p><button type="button" data-go="jobs">Ver trabajos</button></article>
+        </div>
+        <p class="boundary">La web escucha solo en <code>127.0.0.1</code>. Los IDs de actor siguen siendo selección local; no constituyen login.</p>
+      </section>
+
+      <section id="view-review" class="view" hidden>
+        <div class="page-heading"><p class="eyebrow">Gobernanza · CAI-10/25</p><h1>Cola de revisión</h1><p>Consulta contexto permitido y abre una acción explícita sin saltar la política ni el control CAS.</p></div>
+        <div class="toolbar card"><label>Estado <select id="review-state"><option value="">Todos</option><option value="queued">En cola</option><option value="claimed">Reclamados</option><option value="deferred">Diferidos</option><option value="decided">Decididos</option></select></label><button id="load-review" class="primary" type="button">Actualizar tareas</button></div>
+        <div class="split"><div id="review-list" class="card list-panel" aria-live="polite"><p class="quiet">Selecciona contexto y actualiza la cola.</p></div><div id="review-detail" class="card detail-panel" aria-live="polite"><p class="quiet">Elige una tarea para ver su detalle.</p></div></div>
+      </section>
+
+      <section id="view-operations" class="view" hidden>
+        <div class="page-heading"><p class="eyebrow">Capacidades existentes · CAI-26</p><h1>Operaciones de Mason</h1><p>Los comandos tienen formularios. Los servicios de aplicación aceptan parámetros JSON. Los métodos internos de SQLite figuran en el inventario, pero no se ejecutan desde la web.</p></div>
+        <div class="toolbar card"><label class="search-label">Buscar operación <input id="operation-search" type="search" placeholder="Nombre, dominio o descripción"></label><label>Área <select id="operation-domain"><option value="">Todas</option></select></label><label>Tipo <select id="operation-kind"><option value="">Todos</option><option value="cli">Comandos</option><option value="service">Servicios</option><option value="repository">Repositorio</option></select></label></div>
+        <div class="split"><div id="operation-list" class="card list-panel" aria-live="polite"></div><div id="operation-detail" class="card detail-panel"><p class="quiet">Elige una operación para ver sus parámetros.</p></div></div>
+      </section>
+
+      <section id="view-jobs" class="view" hidden>
+        <div class="page-heading"><p class="eyebrow">Ejecución local</p><h1>Trabajos</h1><p>Los resultados se conservan solo mientras este servidor está abierto. Los runs del dominio siguen en RunStore.</p></div>
+        <div class="toolbar card"><button id="refresh-jobs" class="primary" type="button">Actualizar</button><span class="quiet">Máximo dos trabajos simultáneos.</span></div>
+        <div id="job-list" class="job-grid" aria-live="polite"></div>
+      </section>
+
+      <section id="view-help" class="view" hidden>
+        <div class="page-heading"><p class="eyebrow">Guía rápida</p><h1>Uso y límites</h1></div>
+        <div class="card prose">
+          <h2>Antes de ejecutar</h2><p>Elige una base dentro de la raíz local, un proyecto y un actor. La web no autentica; el operador controla el proceso y el archivo SQLite. Las acciones de autoridad y ratificación siguen exigiendo decisiones humanas explícitas.</p>
+          <h2>Banco avanzado</h2><p>Las operaciones de servicio reciben un objeto JSON de parámetros. Los nombres y requisitos aparecen junto al editor. Para un record canónico usa <code>{"$record":{"record_type":"…",…}}</code>; para una clase de datos usa <code>{"$class":"mason.….Clase","value":{…}}</code>; para una tupla usa <code>{"$tuple":[…]}</code>. El repositorio interno se muestra solo como inventario.</p>
+          <p>Los adaptadores deterministas aceptan <code>{"$fake_provider":{"reply":"…"}}</code>, <code>{"$fake_target":{"reply":"…"}}</code>, <code>{"$token_counter":"heuristic"}</code> y <code>{"$reader":[…]}</code>. Las operaciones mantienen sus propios permisos, consentimiento y gates de test.</p>
+          <h2>Archivos y modelos</h2><p>Introduce rutas locales bajo la raíz configurada al iniciar <code>mason web</code>. Los trabajos usan modo offline y no descargan pesos. El comando <code>export</code> está identificado como stub; no se presenta como funcional.</p>
+          <h2>Privacidad</h2><p>Los datos privados, test y entrenamiento permanecen ocultos por defecto en revisión. El servidor no guarda logs de rutas ni contenido. Cierra el servidor al terminar en una máquina compartida.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

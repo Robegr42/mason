@@ -43,6 +43,19 @@ def main(
 
 app.command(name="merge")(merge)
 app.command(name="chat")(chat)
+
+
+@app.command(name="web")
+def web(
+    root: Optional[Path] = typer.Option(None, help="Directorio local autorizado para bases, modelos y archivos."),
+    port: int = typer.Option(8765, min=1, max=65535, help="Puerto local en 127.0.0.1."),
+    open_browser: bool = typer.Option(False, "--open-browser", help="Abrir la web local en el navegador."),
+):
+    """Iniciar la web local de una persona; no habilita acceso multiusuario."""
+    from mason.web.server import serve
+    serve(root=root, port=port, open_browser=open_browser)
+
+
 @app.command(name="export")
 def convert_to_gguf(
     model_dir: Annotated[Path, typer.Argument(help="Directory containing the Hugging Face model", exists=True, file_okay=False, resolve_path=True)],
