@@ -324,8 +324,21 @@ class PdfExtractionConfig:
     max_pages: int = 1000
     max_stream_bytes: int = 16 * 1024 * 1024
     max_output_chars: int = 16 * 1024 * 1024
+    fallback_backends: tuple[str, ...] = ()
+    compare_pages: bool = False
+    max_fallback_pages: int = 25
 
     def __post_init__(self) -> None:
+        if (type(self.fallback_backends) is not tuple
+                or len(set(self.fallback_backends)) != len(self.fallback_backends)
+                or any(name not in ("pypdfium2", "pdfminer.six")
+                       for name in self.fallback_backends)
+                or type(self.compare_pages) is not bool
+                or (self.compare_pages and not self.fallback_backends)):
+            _error("CONFIG_INVALID", "invalid PDF fallback settings", "pdf")
+        if type(self.max_fallback_pages) is not int or self.max_fallback_pages < 1:
+            _error("CONFIG_INVALID", "max_fallback_pages must be positive",
+                   "pdf.max_fallback_pages")
         for name in ("max_pages", "max_stream_bytes", "max_output_chars"):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
@@ -520,6 +533,10 @@ class PipelineConfig:
                 "max_stream_bytes": pp.max_stream_bytes,
                 "max_output_chars": pp.max_output_chars,
             }
+            if pp.fallback_backends:
+                extraction["pdf"]["fallback_backends"] = list(pp.fallback_backends)
+                extraction["pdf"]["compare_pages"] = pp.compare_pages
+                extraction["pdf"]["max_fallback_pages"] = pp.max_fallback_pages
         return {
             "schema_version": self.schema_version,
             "project": {
@@ -793,9 +810,16 @@ def _parse_extraction(value: object) -> ExtractionConfig:
     pdf = PdfExtractionConfig()
     if "pdf" in data:
         pdf_data = _mapping(data["pdf"], "data_curation.extraction.pdf")
-        _fields(pdf_data, {"max_pages", "max_stream_bytes", "max_output_chars"},
+        _fields(pdf_data, {"max_pages", "max_stream_bytes", "max_output_chars",
+                           "fallback_backends", "compare_pages",
+                           "max_fallback_pages"},
                 "data_curation.extraction.pdf")
         defaults = PdfExtractionConfig()
+        fallback_value = pdf_data.get("fallback_backends", [])
+        if (type(fallback_value) is not list
+                or any(type(item) is not str for item in fallback_value)):
+            _error("CONFIG_INVALID", "fallback_backends must be a list of names",
+                   "pdf.fallback_backends")
         pdf = PdfExtractionConfig(
             max_pages=_positive_int(pdf_data.get("max_pages", defaults.max_pages),
                                     "pdf.max_pages"),
@@ -805,6 +829,12 @@ def _parse_extraction(value: object) -> ExtractionConfig:
             max_output_chars=_positive_int(
                 pdf_data.get("max_output_chars", defaults.max_output_chars),
                 "pdf.max_output_chars"),
+            fallback_backends=tuple(fallback_value),
+            compare_pages=pdf_data.get("compare_pages", False),
+            max_fallback_pages=_positive_int(
+                pdf_data.get("max_fallback_pages",
+                             defaults.max_fallback_pages),
+                "pdf.max_fallback_pages"),
         )
     return ExtractionConfig(regional, max_bytes, repair, expected, partial,
                             formats, markdown, html, records, xml, pdf)

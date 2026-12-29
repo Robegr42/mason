@@ -1,6 +1,6 @@
 # PDF básico y cobertura por página (CORPUS-12)
 
-CORPUS-12 añade extracción local de **capa textual preexistente** en PDF con `pypdf` como backend de referencia. El alcance es deliberadamente básico y conservador: inspecciona páginas, extrae texto con el modo `plain`, registra cobertura por página, diagnostica abstención y exige `allow_partial_documents` para conservar revisiones mixtas parciales. No hay OCR, visión, renderizado de páginas, modelos, red, procesos externos, reparación estructural ni reconstrucción CID/CMap. Backends alternativos y fallback (CORPUS-13), resolución CID/CMap (CORPUS-14–15), reparación (CORPUS-16) y layout geométrico (CORPUS-17) quedan fuera de este lote.
+CORPUS-12 añade extracción local de **capa textual preexistente** en PDF con `pypdf` como backend de referencia. El alcance básico inspecciona páginas, extrae texto con el modo `plain`, registra cobertura por página, diagnostica abstención y exige `allow_partial_documents` para conservar revisiones mixtas parciales. CORPUS-13 añade fallback textual opt-in, documentado en [pdf-fallback.md](pdf-fallback.md). Sin activarlo, este contrato y sus revisiones permanecen iguales. No hay OCR, visión, renderizado de páginas, modelos, red, reparación estructural ni reconstrucción CID/CMap. Resolución CID/CMap (CORPUS-14–15), reparación (CORPUS-16) y layout geométrico (CORPUS-17) quedan fuera de este lote.
 
 ## Dependencia y carga ligera
 

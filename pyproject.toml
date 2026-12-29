@@ -21,6 +21,12 @@ dependencies = [
     "unsloth>=2025.11.3",
 ]
 
+[project.optional-dependencies]
+pdf-fallback = [
+    "pypdfium2>=5.16.1,<6.0.0",
+    "pdfminer.six>=20260107,<20270000",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["mason"]
 

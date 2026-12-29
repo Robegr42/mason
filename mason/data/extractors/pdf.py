@@ -275,9 +275,9 @@ def _page_evidence(page, dictionary_object, null_object) -> dict[str, object]:
 
 
 def _page_provenance(record, locator: str, page: int, engine_version: str,
-                     rotation: int | None) -> Provenance:
+                     rotation: int | None, engine: str = PDF_ENGINE) -> Provenance:
     attributes: dict[str, object] = {
-        "engine": PDF_ENGINE,
+        "engine": engine,
         "engine_version": engine_version,
         "mode": PDF_MODE,
         "page": page,
@@ -296,9 +296,10 @@ def _page_provenance(record, locator: str, page: int, engine_version: str,
 
 
 def _page_block(record, locator: str, page: int, text: str,
-                engine_version: str, rotation: int | None) -> Block:
+                engine_version: str, rotation: int | None,
+                engine: str = PDF_ENGINE) -> Block:
     attributes: dict[str, object] = {
-        "engine": PDF_ENGINE,
+        "engine": engine,
         "engine_version": engine_version,
         "mode": PDF_MODE,
         "characters": len(text),
@@ -309,7 +310,8 @@ def _page_block(record, locator: str, page: int, text: str,
         stable_block_id(record.document_id, locator),
         PDF_PAGE_KIND,
         text,
-        (_page_provenance(record, locator, page, engine_version, rotation),),
+        (_page_provenance(record, locator, page, engine_version, rotation,
+                          engine),),
         page=page,
         locator=locator,
         attributes=attributes,
@@ -349,13 +351,23 @@ class PdfExtractor:
     max_pages: int = DEFAULT_MAX_PAGES
     max_stream_bytes: int = DEFAULT_MAX_STREAM_BYTES
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS
+    fallback_backends: tuple[str, ...] = ()
+    compare_pages: bool = False
+    max_fallback_pages: int = 25
     name = "pdf"
     version = "1.0"
     formats = ("pdf",)
 
     def __post_init__(self) -> None:
+        from .pdf_backends import BACKENDS
+        if (type(self.fallback_backends) is not tuple
+                or len(set(self.fallback_backends)) != len(self.fallback_backends)
+                or any(name not in BACKENDS for name in self.fallback_backends)
+                or type(self.compare_pages) is not bool
+                or (self.compare_pages and not self.fallback_backends)):
+            raise ValueError("invalid PDF fallback configuration")
         for name in ("max_bytes", "max_pages", "max_stream_bytes",
-                     "max_output_chars"):
+                     "max_output_chars", "max_fallback_pages"):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
@@ -367,7 +379,7 @@ class PdfExtractor:
             return False
 
     def _configuration(self, engine_version: str) -> str:
-        return canonical_sha256({
+        config = {
             "engine": PDF_ENGINE,
             "engine_version": engine_version,
             "mode": PDF_MODE,
@@ -384,7 +396,17 @@ class PdfExtractor:
                 "xref_stream_maximum_entries": _xref_limit(self.max_pages),
             },
             "limits": _limits(self.max_pages, self.max_stream_bytes),
-        })
+        }
+        if self.fallback_backends:
+            from .pdf_backends import POLICY, backend_version
+            config["fallback"] = {
+                "policy": POLICY,
+                "backends": [{"name": name, "version": backend_version(name)}
+                             for name in self.fallback_backends],
+                "compare_pages": self.compare_pages,
+                "max_fallback_pages": self.max_fallback_pages,
+            }
+        return canonical_sha256(config)
 
     def extract(self, source) -> ExtractionResult:
         record = source.record
@@ -466,7 +488,7 @@ class PdfExtractor:
         total_chars = 0
         counts = {"text": 0, "empty": 0, "image_only": 0, "vector_only": 0,
                   "uncertain": 0, "failed": 0}
-
+        fallback_reports: list[dict[str, object]] = []
         for index in range(total_pages):
             page_number = index + 1
             locator = f"pdf:page[{page_number}]"
@@ -484,28 +506,6 @@ class PdfExtractor:
             except Exception as exc:  # noqa: BLE001 - error por página aislado
                 page = None
                 extraction_error = type(exc).__name__
-            if extraction_error is not None:
-                counts["failed"] += 1
-                reason = extraction_error
-                blocks.append(_partial_page_block(
-                    record, locator, page_number, "failed", reason, None,
-                    engine_version, rotation,
-                ))
-                page_diagnostics.append(Diagnostic(
-                    "PDF_PAGE_EXTRACTION_FAILED",
-                    "PDF page text extraction failed",
-                    Severity.ERROR,
-                    "extract",
-                    locator=locator,
-                    details={"page": page_number, "reason": reason},
-                ))
-                pages.append({
-                    "page": page_number, "status": "failed",
-                    "characters": 0, "has_images": None,
-                    "rotation": rotation, "reason": reason,
-                })
-                continue
-
             text = extracted if isinstance(extracted, str) else ""
             if (len(text) > self.max_output_chars
                     or total_chars + len(text) > self.max_output_chars):
@@ -516,22 +516,126 @@ class PdfExtractor:
                      "page": page_number},
                 )
             stripped = text.strip()
+            selected_engine = PDF_ENGINE
+            selected_version = engine_version
+            abstained = False
+            abstain_reason = None
+            if self.fallback_backends:
+                from .pdf_backends import PageAttempt, attempt
+                from .pdf_selection import choose, signals, suspicious
+                trigger = ("comparison" if self.compare_pages else
+                           "primary_failed" if extraction_error else
+                           "empty" if not stripped else
+                           "suspicious" if suspicious(stripped) else None)
+                if trigger and len(fallback_reports) >= self.max_fallback_pages:
+                    fallback_reports.append({
+                        "page": page_number, "trigger": trigger,
+                        "attempts": [], "signals": [],
+                        "selected": None, "reason": "page_budget_exhausted",
+                    })
+                    abstained = True
+                    abstain_reason = "page_budget_exhausted"
+                    stripped = ""
+                    extraction_error = None
+                elif trigger:
+                    primary = PageAttempt(
+                        PDF_ENGINE, engine_version, page_number, PDF_MODE,
+                        "failed" if extraction_error else
+                        "text" if stripped else "empty", stripped,
+                        extraction_error,
+                    )
+                    alternatives = tuple(
+                        attempt(raw=source.content, backend=name,
+                                page=page_number,
+                                max_chars=self.max_output_chars)
+                        for name in self.fallback_backends
+                    )
+                    choice = choose(primary, alternatives)
+                    fallback_reports.append({
+                        "page": page_number, "trigger": trigger,
+                        "attempts": [primary.report(),
+                                     *(item.report() for item in alternatives)],
+                        "signals": [signals(item.text)
+                                    for item in (primary, *alternatives)],
+                        "selected": choice.selected.backend
+                        if choice.selected else None,
+                        "reason": choice.reason,
+                    })
+                    if choice.selected:
+                        stripped = choice.selected.text
+                        selected_engine = choice.selected.backend
+                        selected_version = choice.selected.version or "unknown"
+                        extraction_error = None
+                    elif (choice.reason == "divergent_candidates"
+                          or (trigger == "suspicious"
+                              and choice.reason == "no_clean_candidate")):
+                        abstained = True
+                        abstain_reason = choice.reason
+                        stripped = ""
+                        extraction_error = None
+            if extraction_error is not None:
+                counts["failed"] += 1
+                reason = extraction_error
+                blocks.append(_partial_page_block(
+                    record, locator, page_number, "failed", reason, None,
+                    engine_version, rotation,
+                ))
+                page_diagnostics.append(Diagnostic(
+                    "PDF_PAGE_EXTRACTION_FAILED",
+                    "PDF page text extraction failed",
+                    Severity.ERROR, "extract", locator=locator,
+                    details={"page": page_number, "reason": reason},
+                ))
+                pages.append({"page": page_number, "status": "failed",
+                              "characters": 0, "has_images": None,
+                              "rotation": rotation, "reason": reason})
+                continue
             usable = bool(stripped) and any(
                 not _unusable_char(char) for char in stripped
             )
             if usable:
+                if total_chars + len(stripped) > self.max_output_chars:
+                    return _failure(
+                        "RESOURCE_LIMIT",
+                        "PDF exceeds configured output character limit",
+                        {"max_output_chars": self.max_output_chars,
+                         "page": page_number},
+                    )
                 total_chars += len(stripped)
                 counts["text"] += 1
                 texts[page_number] = stripped
                 blocks.append(_page_block(
-                    record, locator, page_number, stripped, engine_version,
-                    rotation,
+                    record, locator, page_number, stripped, selected_version,
+                    rotation, selected_engine,
                 ))
                 pages.append({
                     "page": page_number, "status": "text",
                     "characters": len(stripped), "has_images": None,
                     "rotation": rotation, "reason": None,
+                    **({"engine": selected_engine} if self.fallback_backends
+                       else {}),
                 })
+                continue
+
+            if abstained:
+                counts["uncertain"] += 1
+                blocks.append(_partial_page_block(
+                    record, locator, page_number, "uncertain",
+                    abstain_reason, None, engine_version, rotation,
+                ))
+                page_diagnostics.append(Diagnostic(
+                    "PDF_FALLBACK_ABSTAINED",
+                    "PDF fallback cannot select page text safely",
+                    Severity.WARNING,
+                    "extract", locator=locator,
+                    details={
+                        "page": page_number, "reason": abstain_reason,
+                    },
+                ))
+                pages.append({"page": page_number, "status": "uncertain",
+                              "characters": 0, "has_images": None,
+                              "rotation": rotation,
+                              "reason": abstain_reason})
                 continue
 
             try:
@@ -607,7 +711,8 @@ class PdfExtractor:
         material_missing = (counts["image_only"] + counts["vector_only"]
                             + counts["uncertain"] + counts["failed"])
         coverage = {
-            "schema_version": PDF_COVERAGE_SCHEMA_VERSION,
+            "schema_version": ("1.1" if self.fallback_backends
+                               else PDF_COVERAGE_SCHEMA_VERSION),
             "engine": PDF_ENGINE,
             "engine_version": engine_version,
             "mode": PDF_MODE,
@@ -624,6 +729,10 @@ class PdfExtractor:
             "partial": material_missing > 0,
             "pages": pages,
         }
+        if self.fallback_backends:
+            coverage["fallback"] = {
+                "policy": "pdf-fallback-1", "attempted_pages": fallback_reports,
+            }
         if counts["text"] == 0:
             if counts["failed"] == total_pages:
                 code = "DOCUMENT_CORRUPTED"

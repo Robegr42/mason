@@ -1,6 +1,6 @@
 # CORPUS-13 — Backends PDF alternativos y fallback
 
-**Estado:** planificado; no implementado. **Fuente:** `CORPUS_PIPELINE_SPEC.md` §6.2 y lote 13. El checkout y las decisiones explícitas del mantenedor prevalecen sobre la propuesta.
+**Estado:** implementado en el checkout; pendiente de revisión y publicación. **Fuente:** `CORPUS_PIPELINE_SPEC.md` §6.2 y lote 13. El checkout y las decisiones explícitas del mantenedor prevalecen sobre la propuesta.
 
 ## Objetivo y estado comprobado
 
