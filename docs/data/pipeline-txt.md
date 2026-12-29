@@ -129,6 +129,8 @@ git diff --check
 
 Resultado de CORPUS-12: **116 pruebas de datos** superadas (106 previas de CORPUS-02 a 11 y 10 nuevas de PDF). Incluye capa textual preexistente, cobertura por página, gate de parcialidad, cifrado/corrupción/cuotas, ausencia de OCR/red/procesos externos, `SnapshotStore`, vistas, permisos y verificación de run. `uv lock --check --offline` y `git diff --check` también pasaron.
 
+La estabilización posterior de XML/PDF añadió dos pruebas de datos y corrigió la clasificación de imágenes PDF declaradas sin uso; la suite `tests/data` actual pasa **118 pruebas** con Python 3.13.12 y `uv --offline`. Ver `docs/data/revision-campos-cobertura-11-12.md`.
+
 Resultado de CORPUS-11: **106 pruebas de datos** superadas (87 previas de CORPUS-02 a 10, 5 nuevas de ODT y 14 de FB2/XML/registros/ingesta/integración). Incluye snapshots y vistas verificadas para cada formato nuevo, permisos y split nulo, seguridad ZIP/XML, selección de campos y ausencia de módulos pesados.
 
 Resultado histórico de CORPUS-08: 80 pruebas de datos superadas (71 previas de CORPUS-02 a 07 y 9 nuevas de HTML/XHTML, seguridad, perfiles, límites e integración). La suite enfocada cubre el recorrido multiarchivo, splits nulos, permisos, estados externos, gzip/JSONL, detección de alteraciones, atomicidad del exportador, YAML hostil, rutas fuera de raíz, límites, Markdown/frontmatter/enlaces/HTML inerte, vistas deterministas, import ligero sin CLI/modelos/OCR/red y verificación multibloque.

@@ -1,6 +1,6 @@
 # CORPUS-10 — DOCX
 
-**Estado:** implementado en el worktree `feat/corpus-pipeline`; sin commit ni push al guardar este plan.
+**Estado:** implementado y publicado en `feat/corpus-pipeline` (`0b086b4`).
 
 **Fuente:** `CORPUS_PIPELINE_SPEC.md`, lote 10 y §7.1. El checkout y las decisiones explícitas del mantenedor prevalecen sobre la propuesta.
 

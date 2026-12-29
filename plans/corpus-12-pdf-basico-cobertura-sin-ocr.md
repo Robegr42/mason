@@ -1,6 +1,6 @@
 # CORPUS-12 — PDF básico y cobertura sin OCR
 
-**Estado:** implementado en el worktree `feat/corpus-pipeline` (CORPUS-12; sin commit ni push). **Fuente:** `CORPUS_PIPELINE_SPEC.md` §5–6 y lote 12. Backends alternativos, reparación CID y layout avanzado corresponden a lotes posteriores.
+**Estado:** implementado y publicado en `feat/corpus-pipeline` (`0b086b4`). **Fuente:** `CORPUS_PIPELINE_SPEC.md` §5–6 y lote 12. Backends alternativos, reparación CID y layout avanzado corresponden a lotes posteriores.
 
 ## Objetivo y estado comprobado
 
@@ -45,7 +45,7 @@ El umbral de cobertura material y la política exacta para páginas vacías requ
 
 ## Evidencia de ejecución (CORPUS-12)
 
-Implementado en `feat/corpus-pipeline` sin commit ni push, preservando los cambios previos de CORPUS-08 a 11:
+Implementado y publicado en `feat/corpus-pipeline`, preservando los cambios previos de CORPUS-08 a 11:
 
 - **Dependencia y lock:** `pyproject.toml` declara `pypdf>=7.1.0,<8.0.0` y `uv.lock` fija `pypdf==7.1.0` con URL/hash de wheel y sdist obtenidos de la caché offline. Se verificó `LICENSE`/METADATA: licencia BSD-3-Clause, `Requires-Python >=3.10` (clasificador 3.13), sin dependencias obligatorias en Python 3.13. La carga es perezosa y `import mason.data` no carga `pypdf`. No se añadieron extras (`crypto`, `image`, etc.); `jbig2dec_binary=None` evita ejecutables decodificadores.
 - **Contrato y archivos:** `mason/data/extractors/pdf.py` (`PdfExtractor`, `preflight_pdf`, límites `apply_configuration`, bloques `pdf_page`, cobertura y diagnósticos), `mason/data/config.py` (`PdfExtractionConfig`, formato opt-in `pdf`, digest efectivo solo para configs con PDF), `mason/data/ingestion/scanner.py` (preflight PDF estricto, cifrado, corrupción, cuota de páginas y campos `InventoryRequest.max_pdf_pages`/`max_pdf_stream_bytes`), `mason/data/pipelines/txt.py` (registro, enrutado y dispatch), `mason/data/extractors/__init__.py`, `mason/data/__init__.py` y `mason/data/reports/manifests.py` (identidad `("pdf", "1.0")`). Documentación nueva en `docs/data/pdf.md` y actualizaciones en `docs/data/{pipeline-txt,ingestion,document-ir}.md` y `AGENTS.md`.

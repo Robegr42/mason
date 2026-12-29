@@ -1,6 +1,6 @@
 # CORPUS-09 — EPUB
 
-**Estado:** implementado en el worktree `feat/corpus-pipeline`; sin commit ni push al guardar este plan.
+**Estado:** implementado y publicado en `feat/corpus-pipeline` (`0b086b4`).
 
 **Fuente:** `CORPUS_PIPELINE_SPEC.md`, lote 09 y §7.2. El checkout y los contratos implementados prevalecen sobre propuestas históricas.
 

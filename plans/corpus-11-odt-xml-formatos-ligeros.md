@@ -1,6 +1,6 @@
 # CORPUS-11 — ODT, XML/FB2 y formatos ligeros
 
-**Estado:** implementado en el worktree `feat/corpus-pipeline` (CORPUS-11; sin commit ni push). **Fuente:** `CORPUS_PIPELINE_SPEC.md` §5, §7 y lote 11. El checkout y las decisiones del mantenedor prevalecen sobre esa propuesta.
+**Estado:** implementado y publicado en `feat/corpus-pipeline` (`0b086b4`). **Fuente:** `CORPUS_PIPELINE_SPEC.md` §5, §7 y lote 11. El checkout y las decisiones del mantenedor prevalecen sobre esa propuesta.
 
 ## Objetivo y estado comprobado
 
@@ -46,7 +46,7 @@ La sintaxis pública del perfil de campos, el tratamiento de filas como un docum
 
 ## Evidencia de ejecución (CORPUS-11)
 
-Implementado en `feat/corpus-pipeline` sin commit ni push, sin tocar `plans/corpus-12-pdf-basico-cobertura-sin-ocr.md`:
+Implementado y publicado en `feat/corpus-pipeline`, sin tocar `plans/corpus-12-pdf-basico-cobertura-sin-ocr.md` durante CORPUS-11:
 
 - **Contrato y archivos:** `mason/data/extractors/odt.py` (`OdtExtractor`), `mason/data/extractors/xml.py` (`Fb2Extractor`, `XmlExtractor`), `mason/data/extractors/records.py` (`RecordsExtractor`), `mason/data/extractors/archive.py` (`parse_xml_bytes` con XInclude/DTD/entidades prohibidos), `mason/data/ingestion/scanner.py` (extensiones, firmas JSON/JSONL, raíz FB2, UTF-8 estricto para estructurados, preflight ODT/XML), `mason/data/config.py` (`RecordsExtractionConfig`, `XmlFieldConfig`, `XmlExtractionConfig`, formatos opt-in y digest históricos), `mason/data/pipelines/txt.py` (registro/dispatch de formatos y manifiestos), `mason/data/extractors/__init__.py`, `mason/data/__init__.py` y `mason/data/reports/manifests.py`. Documentación en `docs/data/odt-xml-records.md`, actualizaciones en `docs/data/{pipeline-txt,ingestion,document-ir}.md` y `AGENTS.md`.
 - **Decisión de contrato:** un documento por archivo para JSON/JSONL/CSV/TSV con bloques `record_field` protegidos y localizador 1-based por registro/campo; XML con campos `xml_field`, perfil `fields-1`, raíz opcional y campos locales explícitos sin XPath; FB2 con perfil `fb2-1`; ODT con `odt-1`. La sintaxis pública nueva es aditiva y opt-in; alterar el modelo de filas o la sintaxis de perfiles compartidos sigue siendo una decisión del mantenedor.

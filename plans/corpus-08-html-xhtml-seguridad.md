@@ -1,6 +1,6 @@
 # CORPUS-08 — HTML/XHTML y seguridad
 
-**Estado:** implementado en el worktree `feat/corpus-pipeline` (CORPUS-08; sin commit).
+**Estado:** implementado y publicado en `feat/corpus-pipeline` (`0b086b4`).
 
 **Fuente:** `CORPUS_PIPELINE_SPEC.md` §3–4, §8, §16 y §18 (lote 08); contratos y serializadores previstos en CORPUS-07.
 
@@ -63,7 +63,7 @@ CORPUS-08 termina cuando HTML y XHTML locales admitidos producen `DocumentIR` re
 
 ## Evidencia de ejecución
 
-Implementado en `feat/corpus-pipeline` sin commit:
+Implementado y publicado en `feat/corpus-pipeline`:
 
 - **Dependencia/parser:** sin cambios en `pyproject.toml` ni `uv.lock`. HTML usa `html.parser` de la biblioteca estándar con árbol acotado y cierre implícito controlado; XHTML usa `xml.parsers.expat` estricto con DTD/entidades/notaciones/externas prohibidas. Se descartaron `lxml` (sin rueda Python 3.13 en la caché offline y ausente del lock) y `tinyhtml5` (puro y MIT, pero añade dos dependencias directas/transitivas y exige rehacer el lock offline); los fixtures de HTML roto, entidades, scripts, XHTML hostil y límites quedan cubiertos por la opción estándar. Detalle y límites en `docs/data/html.md`. Import perezoso de `html.parser`/`expat`; `import mason.data` no carga `lxml`, `tinyhtml5`, `markdown_it`, `yaml`, modelos ni CLI.
 - **Código:** `mason/data/extractors/html.py` (`HtmlExtractor`, `XhtmlExtractor`), cambios en `mason/data/config.py` (`HtmlExtractionConfig`, formatos `html`/`xhtml`, digest efectivo compatible), `mason/data/ingestion/scanner.py` (preflight XML para `.xhtml` y extensión textual HTML/XHTML), `mason/data/pipeline` (`mason/data/pipelines/txt.py`: enrutado, registro, extractores `html`/`xhtml`/`mixed`), `mason/data/reports/manifests.py`, `mason/data/extractors/__init__.py` y `mason/data/__init__.py`.
