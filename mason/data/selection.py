@@ -7,11 +7,17 @@ from mason.contracts import ContractError, canonical_sha256
 from mason.data.exporters import render_document_txt
 
 
-def content_key(document) -> str:
+CONTENT_POLICY = "plain-nfc-1"
+
+
+def canonical_text(document) -> str:
     """Keep case, internal spaces, punctuation and meaningful line breaks."""
     text = render_document_txt(document).text.replace("\r\n", "\n").replace("\r", "\n")
-    return canonical_sha256({"policy": "plain-nfc-1",
-                             "text": unicodedata.normalize("NFC", text.rstrip("\n"))})
+    return unicodedata.normalize("NFC", text.rstrip("\n"))
+
+
+def content_key(document) -> str:
+    return canonical_sha256({"policy": CONTENT_POLICY, "text": canonical_text(document)})
 
 
 Identity = tuple[str, str]
@@ -32,9 +38,10 @@ class Partitions:
         return key
 
     def check(self, split: str | None, *, group: str | None = None,
-              binary: str | None = None, content: str | None = None) -> None:
+              binary: str | None = None, content: str | None = None,
+              links: tuple[Identity, ...] = ()) -> None:
         roots = [self._root((kind, value)) for kind, value in
-                 (("group", group), ("bytes", binary), ("content", content))
+                 (("group", group), ("bytes", binary), ("content", content), *links)
                  if value is not None]
         if not roots:
             return
@@ -48,3 +55,12 @@ class Partitions:
             self._parent[root] = roots[0]
         if assignments:
             self._assigned[roots[0]] = assignments.pop()
+
+    def components(self, keys):
+        """Group external IDs independently of the internal union order."""
+        groups = {}
+        for key in keys:
+            root = self._root(key)
+            groups.setdefault(root, []).append(key[1])
+        for root, members in groups.items():
+            yield sorted(members), self._assigned.get(root)
