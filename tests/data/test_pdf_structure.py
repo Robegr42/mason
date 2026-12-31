@@ -23,6 +23,12 @@ def _ops(*items: tuple[int, int, str]) -> bytes:
 
 
 class PdfStructureTests(unittest.TestCase):
+    def test_page_break_does_not_authorize_dehyphenation(self):
+        raw = build_pdf([{"content": _ops((215, 40, "recupera-"))},
+                         {"content": _ops((20, 240, "ción"))}])
+        doc = PdfExtractor(layout=True, structure=True).extract(make_source(raw)).document
+        self.assertEqual([(b.page, b.text) for b in doc.leaves()], [(1, "recupera-"), (2, "ción")])
+
     def test_joins_lines_and_preserves_lexical_hyphen(self):
         raw = build_pdf([{"content": _ops(
             (215, 180, "recupera-"), (20, 164, "ción"),

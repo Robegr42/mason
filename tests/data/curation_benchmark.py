@@ -16,8 +16,8 @@ def distance(left, right):
     return row[-1]
 
 
-def benchmark():
-    cases = {
+def legacy_cases():
+    return {
         "numbered_titles": ([[(20, 275, f"Artículo {i}"), (20, 170, "Texto")]
                              for i in range(1, 4)],
                             "Artículo 1 Texto Artículo 2 Texto Artículo 3 Texto"),
@@ -26,6 +26,10 @@ def benchmark():
         "duplicate_layer": ([[(20, 180, "Texto"), (20, 180, "Texto")]], "Texto"),
         "bilingual": ([[(20, 180, "Hola"), (20, 130, "Hello")]], "Hola Hello"),
     }
+
+
+def benchmark():
+    cases = legacy_cases()
     result = {}
     for mode in ("layout", "structure"):
         extractor = PdfExtractor(layout=True, structure=mode == "structure")

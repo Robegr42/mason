@@ -28,6 +28,13 @@ class PdfElementTests(unittest.TestCase):
         return PdfExtractor(layout=True, elements=True,
                             structure=structure).extract(make_source(raw))
 
+    def test_irregular_delimited_rows_preserve_cell_text(self):
+        rows = ("Nombre | Precio", "Pan | 20 | USD")
+        result = self.extract((20, 220, rows[0]), (20, 198, rows[1]))
+        self.assertNotIn("table", [b.kind for b in result.document.blocks[0].children])
+        for row in rows:
+            self.assertEqual(render_document_txt(result.document).text.count(row), 1)
+
     def test_literal_table_consumes_rows_once(self):
         result = self.extract((20, 220, "A | B"), (20, 198, "1 | 2"))
         page = result.document.blocks[0]

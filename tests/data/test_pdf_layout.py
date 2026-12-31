@@ -23,6 +23,14 @@ def _columns() -> bytes:
 
 
 class PdfLayoutTests(unittest.TestCase):
+    def test_rotated_second_page_keeps_source_page(self):
+        raw = build_pdf([{"content": _columns()}, {"content": _columns(), "rotate": 270}])
+        doc = PdfExtractor(layout=True).extract(make_source(raw)).document
+        for number, page in enumerate(doc.blocks, 1):
+            self.assertEqual([b.text for b in page.children], ["I1", "I2", "D1", "D2"])
+            self.assertEqual({b.page for b in page.children}, {number})
+            self.assertTrue(all(f"page[{number}]" in b.locator for b in page.children))
+
     def test_two_columns_order_with_provenance_and_views(self):
         raw = build_pdf([{"content": _columns()}])
         old = PdfExtractor().extract(make_source(raw)).document

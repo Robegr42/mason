@@ -69,6 +69,19 @@ class QualityProfilesTests(unittest.TestCase):
         self.assertTrue(receipt["triggered"])
         self.assertIsNone(report.content_quality["metrics"]["overall_quality"])
 
+    def test_threshold_separates_bidi_from_non_latin_script(self):
+        policy = QualityPolicy("technical", (
+            TechnicalThreshold("bidi_mark_ratio", "reject", 0.1),))
+        for text in ("مرحبا بالعالم", "東京の月", "Добрый день"):
+            with self.subTest(text=text):
+                doc = _make_document([(text, "paragraph")])
+                report = evaluate_quality(doc, policy=policy)
+                receipt = report.extraction_quality["policy"]["thresholds"][0]
+                self.assertEqual((receipt["numerator"], receipt["denominator"]), (0, len(text)))
+                self.assertFalse(receipt["triggered"])
+                self.assertEqual(report.decision, "accept")
+                self.assertIsNone(report.content_quality["metrics"]["overall_quality"])
+
     def test_local_lexicon_missing_hash_and_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "language.json"
