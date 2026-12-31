@@ -353,23 +353,37 @@ class ModuleEvaluationTests(unittest.TestCase):
             view_id=view.view_id, view_digest_sha256=view.digest_sha256,
             actor_id="actor-author", arms=arms, cases=cases, languages=languages,
             prompt_policy=prompt_policy, target_model=target.descriptor,
+            token_counter=counter, judge_token_counter=_counter(judge),
             judge_provider=judge, settings={}, seeds={"target": 7, "judge": 8},
             context_budget=context, run_budget=budget, expected_revision=env.rev(),
         )
         self.assertEqual(get_module_evaluation_protocol(env.store, PROJECT_ID, "eval-protocol"), protocol)
+        legacy = protocol.to_dict()
+        legacy.pop("target_counter")
+        legacy.pop("judge_counter")
+        legacy["schema_version"] = "1.0"
+        self.assertEqual(type(protocol).from_dict(legacy).to_dict(), legacy)
+        with self.assertRaises(PersistenceError) as mismatch:
+            run_module_evaluation(
+                env.store, project_id=PROJECT_ID, protocol_id=protocol.protocol_id,
+                protocol_digest_sha256=protocol.digest_sha256, actor_id="actor-author",
+                report_id="wrong-counter", target_model=target, judge_provider=judge,
+                token_counter=counter, judge_token_counter=counter, expected_revision=env.rev())
+        self.assertEqual(mismatch.exception.code, "REFERENCE_MISMATCH")
+        self.assertEqual(target.call_count, 0)
         with self.assertRaises(PersistenceError) as stale:
             run_module_evaluation(
                 env.store, project_id=PROJECT_ID, protocol_id=protocol.protocol_id,
                 protocol_digest_sha256=protocol.digest_sha256, actor_id="actor-author",
                 report_id="bad-report", target_model=target, judge_provider=judge,
-                token_counter=counter, expected_revision=env.rev() - 1,
+                token_counter=counter, judge_token_counter=_counter(judge), expected_revision=env.rev() - 1,
             )
         self.assertEqual(stale.exception.code, "STALE_REVISION")
         report = run_module_evaluation(
             env.store, project_id=PROJECT_ID, protocol_id=protocol.protocol_id,
             protocol_digest_sha256=protocol.digest_sha256, actor_id="actor-author",
             report_id="eval-report", target_model=target, judge_provider=judge,
-            token_counter=counter, expected_revision=env.rev(),
+            token_counter=counter, judge_token_counter=_counter(judge), expected_revision=env.rev(),
         )
         data = report.to_dict()
         self.assertEqual(data["classification"], "provisional")
@@ -423,6 +437,6 @@ class ModuleEvaluationTests(unittest.TestCase):
                 env.store, project_id=PROJECT_ID, protocol_id=protocol.protocol_id,
                 protocol_digest_sha256=protocol.digest_sha256, actor_id="actor-author",
                 report_id="late-report", target_model=target, judge_provider=judge,
-                token_counter=counter, expected_revision=env.rev(),
+                token_counter=counter, judge_token_counter=_counter(judge), expected_revision=env.rev(),
             )
         self.assertEqual(stale_variants.exception.code, "STALE_REVISION")

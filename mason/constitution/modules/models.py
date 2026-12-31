@@ -39,7 +39,7 @@ from ..core.fields import (
 )
 from ..core.models import ContentType, Modality, PolicyReference, Scope
 from ..evaluation.models import RubricCriterion
-from ..inference.budget import ContextBudget, InferenceBudget
+from ..inference.budget import ContextBudget, InferenceBudget, TokenCounterIdentity
 from ..inference.models import PromptSelectionPolicy
 from ..inference.ports import TargetModelDescriptor
 
@@ -1332,11 +1332,30 @@ class ModuleEvaluationProtocol:
     context_budget: ContextBudget
     run_budget: InferenceBudget
     input_digest_sha256: str
-    schema_version: str = SCHEMA_VERSION
+    target_counter: TokenCounterIdentity | None = None
+    judge_counter: TokenCounterIdentity | None = None
+    schema_version: str = "1.1"
     RECORD_TYPE: ClassVar[str] = "module_evaluation_protocol"
 
     def __post_init__(self) -> None:
-        require_schema_version(self.schema_version)
+        if self.schema_version == "1.0":
+            if self.target_counter is not None or self.judge_counter is not None:
+                raise ValueError("legacy protocol cannot declare counters")
+        elif self.schema_version == "1.1":
+            if not self.context_budget.strict:
+                raise ValueError("module evaluation requires a strict context budget")
+            if self.context_budget.reserved_output_tokens < self.run_budget.target_output_reservation_tokens:
+                raise ValueError("insufficient target output reservation")
+            for identity, model, revision in (
+                (self.target_counter, self.target_model.model_id, self.target_model.model_revision),
+                (self.judge_counter, self.judge_model_id, self.judge_model_revision),
+            ):
+                if (not isinstance(identity, TokenCounterIdentity) or not identity.strict_capable
+                        or not identity.chat_template_sha256 or identity.model_id != model
+                        or identity.model_revision != revision):
+                    raise ValueError("strict template counter required for each model revision")
+        else:
+            raise ValueError("unsupported module evaluation protocol")
         for name in ("protocol_id", "project_id", "view_id", "actor_id"):
             require_id(getattr(self, name), name)
         for name in ("view_digest_sha256", "governance_policy_sha256", "input_digest_sha256"):
@@ -1382,6 +1401,8 @@ class ModuleEvaluationProtocol:
 
     def body_dict(self) -> dict[str, object]:
         return {
+            **({"target_counter": self.target_counter.to_dict(),
+                "judge_counter": self.judge_counter.to_dict()} if self.schema_version == "1.1" else {}),
             "record_type": self.RECORD_TYPE,
             "schema_version": self.schema_version,
             "protocol_id": self.protocol_id,
@@ -1410,10 +1431,17 @@ class ModuleEvaluationProtocol:
 
     @classmethod
     def from_dict(cls, data: object) -> ModuleEvaluationProtocol:
-        mapping = _load_mapping(data, cls)
+        mapping = ensure_mapping(data)
+        legacy = mapping.get("schema_version") == "1.0"
+        names = set(field_names(cls))
+        if legacy:
+            names -= {"target_counter", "judge_counter"}
+        ensure_exact_fields(mapping, names)
         check_record_type(mapping, cls.RECORD_TYPE)
         return cls(
             schema_version=json_str(mapping["schema_version"], "schema_version"),
+            target_counter=None if legacy else TokenCounterIdentity.from_dict(mapping["target_counter"]),
+            judge_counter=None if legacy else TokenCounterIdentity.from_dict(mapping["judge_counter"]),
             protocol_id=json_str(mapping["protocol_id"], "protocol_id"),
             project_id=json_str(mapping["project_id"], "project_id"),
             view_id=json_str(mapping["view_id"], "view_id"),

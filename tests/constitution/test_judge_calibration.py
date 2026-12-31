@@ -247,7 +247,7 @@ class JudgeCalibrationTests(JudgeFixture):
             independence="independent",
         )
         self_calibration = compute_calibration((self_label,), (self_judgment,))
-        self.assertEqual(self_calibration["status"], "calibrated")
+        self.assertEqual(self_calibration["status"], "uncalibrated")
         self.assertEqual(
             self_calibration["independence"],
             {"independent": 0, "not_independent": 1, "unknown": 0},

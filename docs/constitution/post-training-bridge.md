@@ -16,7 +16,29 @@ El lector usa `read_package` de CAI-21 con límites configurables de bytes total
 
 La validación final de permiso, proyecto y digest del paquete se hace en la misma transacción que marca el run como `completed`. Un fallo después de crear el run lo deja `failed` con diagnóstico sin texto privado y sin salida. Errores antes de crear el run no generan un run parcial. Los runs históricos conservan sus digests tras una retirada, pero nuevas lecturas quedan bloqueadas. La revocación no puede borrar copias externas ya distribuidas.
 
-No se registra un `EvalRun` a partir del resultado del mock. Para evaluar un modelo adaptado real en el futuro, primero debe existir un trainer con contrato aprobado y un modelo identificable; después se usa el harness CAI-19/20 con protocolo y test independientes. Métricas de consumo o entrenamiento no demuestran adherencia constitucional.
+El resultado del mock sigue separado de la evaluación.
+
+## Evaluación de un modelo adaptado externo
+
+El entrenador debe informar del identificador de ejecución y la huella del manifiesto que consumió. Usar su directorio local fusionado, autocontenido, con configuración, tokenizador y pesos safetensors. El siguiente fragmento usa un proyecto y un protocolo de evaluación de CAI-19.
+
+```python
+from mason.constitution.training_data.adapted import AdaptedTarget
+from mason.constitution.inference.budget import local_counter
+
+target = AdaptedTarget(
+    store, project_id=project_id, actor_id=actor_id,
+    dataset_id=training_dataset_id, export_run_id=export_run_id,
+    package_path=package_path, manifest_digest=trainer_manifest_digest,
+    model_path=checkpoint, model_id=model_id, trainer_run_id=external_run_id,
+)
+counter = local_counter(checkpoint, target.descriptor)
+versions["post_training"] = target.binding
+```
+
+Antes de congelar el protocolo, calcular `inference_setup_digest` con este descriptor y contador. Usar las mismas versiones en el protocolo y en `InferenceConfig`. Ejecutar `run_inference_evaluation` con `target_model=target`, `token_counter=counter` y el juez autorizado. El proyecto, actor, release y paquete deben coincidir. El evaluador vuelve a verificar permisos y huellas antes de leer los casos. El run de evaluación enlaza como padre el run de exportación y guarda el digest de `EvalRun` como salida. La revisión del modelo es la huella del árbol de archivos.
+
+El enlace documenta la procedencia declarada por el entrenador. Mason no puede demostrar por sí solo cómo se entrenaron los pesos. Preservar el directorio sin cambios y usar un conjunto de evaluación independiente.
 
 ## Verificación y límites
 

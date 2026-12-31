@@ -183,7 +183,9 @@ def inference_setup_digest(*, target_model, judge_provider_id, judge_model_id,
                            judge_model_revision, settings, context_budget, run_budget,
                            policy, token_counter):
     """Fingerprint every runtime input that must be frozen before test exposure."""
+    from .compiler import COMPILER_TEMPLATE_SHA256
     return canonical_sha256({
+        "compiler": COMPILER_TEMPLATE_SHA256,
         "target_model": target_model.to_dict(),
         "judge_provider_id": judge_provider_id,
         "judge_model_id": judge_model_id,
@@ -235,6 +237,8 @@ def _preflight(
         )
 
     identity = token_counter.identity
+    if identity.counter_id == "fixture-words" and not config.target_model.is_fake:
+        raise InferenceError(InferenceErrorCode.TOKEN_COUNTER_INEXACT, "synthetic counter requires fake model")
     if identity.model_id is not None and identity.model_id != config.target_model.model_id:
         raise InferenceError(
             InferenceErrorCode.TOKEN_COUNTER_INEXACT,
@@ -279,6 +283,11 @@ def _preflight(
                 "strict cost run requires a judge provider with known pricing",
             )
 
+    from ..training_data.adapted import AdaptedTarget
+    if isinstance(target_model, AdaptedTarget):
+        target_model.verify(store, project_id, config)
+    elif "post_training" in config.versions or config.target_model.provider_id == "adapted-local":
+        raise InferenceError(InferenceErrorCode.PROTOCOL_MISMATCH, "verified adapted target required")
     release = get_release(store, project_id, config.release_id)
     if release.digest_sha256 != config.release_digest:
         raise InferenceError(InferenceErrorCode.PROTOCOL_MISMATCH, "release digest mismatch")
@@ -1841,15 +1850,18 @@ def _root_manifest(store, project_id, config, run_id, case_set_digest, policy_di
         if exc.code != PersistenceErrorCode.RUN_NOT_FOUND.value:
             raise
         existing = None
+    parent = config.versions.get("post_training", {}).get("export_run_id")
     if existing is None:
         created = store.create_run(RunCreate(
+            parent_run_id=parent,
             run_id=run_id, project_id=project_id, kind="inference-evaluation",
             input_sha256=case_set_digest, config_sha256=config.digest_sha256,
             policy_sha256=policy_digest, provider_id=config.target_model.provider_id,
             model_id=config.target_model.model_id, seed=config.seeds["target"],
         ))
         return store.update_run(project_id, run_id, expected_version=created.version, status=RunStatus.RUNNING), False
-    if (existing.kind != "inference-evaluation" or existing.input_sha256 != case_set_digest
+    if (existing.kind != "inference-evaluation" or existing.parent_run_id != parent
+            or existing.input_sha256 != case_set_digest
             or existing.config_sha256 != config.digest_sha256 or existing.policy_sha256 != policy_digest):
         raise InferenceError(InferenceErrorCode.PROTOCOL_MISMATCH, "root run identity differs")
     return existing, True

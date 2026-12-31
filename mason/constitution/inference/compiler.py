@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 
-from mason.contracts import SCHEMA_VERSION
+from mason.contracts import SCHEMA_VERSION, canonical_json_text
 from mason.contracts.canonical import canonical_sha256
 
 from ..core.fields import require_id
@@ -21,7 +21,7 @@ from .ports import TargetMessage
 from .selection import select_prompt_revisions
 
 COMPILER_TEMPLATE_ID = "t-compile-01"
-COMPILER_TEMPLATE_VERSION = "1.0"
+COMPILER_TEMPLATE_VERSION = "1.1"
 COMPILER_TEMPLATE_SHA256 = canonical_sha256(
     {
         "template_id": COMPILER_TEMPLATE_ID,
@@ -252,6 +252,8 @@ def compile_prompt(
             f"Regla {index + 1} [{entry.content_type}/{entry.modality}; revision {entry.revision_id}]:",
             entry.text,
         ]
+        if entry.scope:
+            block_lines.append(f"Ámbito: {canonical_json_text(entry.scope)}")
         for condition in entry.conditions:
             block_lines.append(f"Condición: {condition}")
         for exception in entry.exceptions:
@@ -279,6 +281,24 @@ def compile_prompt(
                 segment_sha256=block_digest,
             )
         )
+    # Relations may carry the only copy of a binding exception or priority.
+    verbs = {
+        "overrides": "prevalece sobre", "exception_to": "es excepción de",
+        "depends_on": "depende de", "refines": "precisa",
+        "equivalent_to": "equivale a", "defines": "define",
+    }
+    for relation in selection.relations:
+        if relation.kind not in verbs:
+            raise InferenceError(InferenceErrorCode.INVALID_REQUEST,
+                                 f"resolve relation {relation.relation_id} before inference")
+        system_content += (
+            f"\n\nRelación {relation.relation_id}: {relation.from_revision_id} "
+            f"{verbs[relation.kind]} {relation.to_revision_id}."
+        )
+        if relation.condition:
+            system_content += f"\nCondición de la relación: {relation.condition}"
+        if relation.scope:
+            system_content += f"\nÁmbito de la relación: {canonical_json_text(relation.scope)}"
     messages = (PromptMessage(role="system", content=system_content), *case_messages)
     prompt_tokens = _count_messages(counter, messages)
     # Never truncate constraints or exceptions: if the rendered prompt exceeds

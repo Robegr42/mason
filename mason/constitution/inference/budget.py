@@ -319,3 +319,37 @@ class InferenceBudget:
         if type(data) is not dict or set(data) != keys:
             raise ValueError("invalid inference budget")
         return cls(**data)
+
+
+def local_counter(model_path, descriptor):
+    """Use the exact same serialized messages and tokenization as CAI-19."""
+    from transformers import AutoTokenizer
+    from ..providers.render import render_chat
+
+    tokenizer = AutoTokenizer.from_pretrained(str(model_path), trust_remote_code=False, local_files_only=True)
+    template = tokenizer.get_chat_template()
+    identity = TokenCounterIdentity(
+        counter_id="transformers-chat", counter_revision="1", kind="exact",
+        tokenizer_id=descriptor.model_id, tokenizer_revision=descriptor.model_revision,
+        model_id=descriptor.model_id, model_revision=descriptor.model_revision,
+        chat_template_sha256=canonical_sha256(template),
+    )
+
+    def count(messages):
+        prompt = render_chat(tokenizer, [m.to_dict() for m in messages])
+        return len(tokenizer(prompt, add_special_tokens=False)["input_ids"])
+
+    return CallableTokenCounter(identity, count)
+
+
+def synthetic_counter(descriptor):
+    """Match the offline target's word-based usage convention, never a real model."""
+    from .ports import _token_estimate
+
+    return CallableTokenCounter(
+        TokenCounterIdentity(counter_id="fixture-words", counter_revision="1", kind="exact",
+                             tokenizer_id="fixture-words", tokenizer_revision="1",
+                             model_id=descriptor.model_id, model_revision=descriptor.model_revision,
+                             chat_template_sha256=canonical_sha256("per-message-whitespace-v1")),
+        lambda messages: sum(_token_estimate(m.content) for m in messages),
+    )

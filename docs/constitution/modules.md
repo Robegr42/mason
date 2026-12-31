@@ -206,3 +206,7 @@ Límites y decisiones abiertas:
   API.
 - La vista candidata y los manifiestos no conceden autoridad normativa; solo el
   flujo de revisión, síntesis, validación y ratificación CAI-12 crea una release.
+
+## Protocolo de evaluación 1.1
+
+Pasar `token_counter` y `judge_token_counter` tanto a `freeze_module_evaluation_protocol` como a `run_module_evaluation`. Ambos deben identificar modelo, revisión, tokenizador y huella de plantilla y declarar conteo exacto o cota garantizada. El contador del juez ha de contemplar el formato y el esquema que use ese proveedor. Se rechazan presupuestos de previsualización. El cambio de contador invalida la ejecución antes de generar. Los registros 1.0 conservan su serialización histórica y requieren congelar un protocolo nuevo para ejecutar.

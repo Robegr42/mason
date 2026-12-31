@@ -8,3 +8,9 @@ Las llamadas remotas de modelo objetivo están denegadas. El máximo monetario e
 
 
 CAI-24 añade `PromptProjection` opcional a `compile_prompt`/`compile_release_prompt` y `select_prompt_revisions` para proyectar por módulo (metadato `module_id` en vistas de composición), aplicar overrides de variantes idiomáticas revisadas y conservar diagnósticos explícitos de variante/fallback sin modificar el IR ni los prompts históricos. Ver `docs/constitution/modules.md`.
+
+## Plantilla 1.1
+
+El sistema incluye el ámbito de las revisiones y las relaciones aplicables con dirección, alcance y condición. Una relación activa de conflicto sin resolver bloquea la compilación. El presupuesto se comprueba sobre el texto completo. La huella de preparación de test incluye la plantilla del compilador. Conservar los resultados previos y volver a congelar los protocolos que se quieran ejecutar bajo esta versión, respetando las exposiciones registradas.
+
+`inference.budget.local_counter(model_path, descriptor)` carga el tokenizador local del objetivo y usa el mismo renderizado de CAI-19. La plantilla debe conservar el sistema literal y aportar sus propios tokens especiales. `synthetic_counter` reproduce la convención de palabras del objetivo simulado.

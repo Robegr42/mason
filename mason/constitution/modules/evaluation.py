@@ -16,7 +16,7 @@ from ..core.models import ReviewStatus
 from ..evaluation.judges import parse_judgment_payload
 from ..evaluation.models import CaseRubric
 from ..inference.budget import ContextBudget, InferenceBudget
-from ..inference.compiler import compile_prompt
+from ..inference.compiler import COMPILER_TEMPLATE_SHA256, compile_prompt
 from ..inference.errors import InferenceError
 from ..inference.models import PromptProjection, PromptSelectionPolicy
 from ..inference.ports import TargetMessage, TargetModel, TargetModelDescriptor
@@ -93,6 +93,7 @@ def _effective_modules(view: CompositionView, arm: ModuleEvaluationArm) -> tuple
 def _protocol_input_digest(protocol: ModuleEvaluationProtocol, *, variants_digest: str) -> str:
     body = protocol.body_dict()
     body.pop("input_digest_sha256", None)
+    body["compiler"] = COMPILER_TEMPLATE_SHA256
     body["variants_digest_sha256"] = variants_digest
     return canonical_sha256(body)
 
@@ -134,6 +135,8 @@ def freeze_module_evaluation_protocol(
     prompt_policy: PromptSelectionPolicy,
     target_model: TargetModelDescriptor,
     judge_provider,
+    token_counter,
+    judge_token_counter,
     settings: dict[str, object],
     seeds: dict[str, int],
     context_budget: ContextBudget,
@@ -195,6 +198,7 @@ def freeze_module_evaluation_protocol(
             judge_provider_id=descriptor.provider_id, judge_model_id=descriptor.model_id,
             judge_model_revision=descriptor.model_revision, settings=dict(settings),
             seeds=dict(seeds), context_budget=context_budget, run_budget=run_budget,
+            target_counter=token_counter.identity, judge_counter=judge_token_counter.identity,
             input_digest_sha256="0" * 64,
         )
         digest = _protocol_input_digest(protocol, variants_digest=variants_policy_digest)
@@ -297,6 +301,7 @@ def run_module_evaluation(
     target_model: TargetModel,
     judge_provider,
     token_counter,
+    judge_token_counter,
     expected_revision: int,
     expected_digest: str | None = None,
     should_cancel=None,
@@ -314,9 +319,13 @@ def run_module_evaluation(
                                    "actor cannot run module evaluation")
         protocol = store._module_get_connection(connection, project_id,
                                                 "module_evaluation_protocol", protocol_id)
-        if not isinstance(protocol, ModuleEvaluationProtocol) or not isinstance(protocol, ModuleEvaluationProtocol):
+        if not isinstance(protocol, ModuleEvaluationProtocol):
             raise PersistenceError(PersistenceErrorCode.CORRUPT_RECORD, "invalid module evaluation protocol")
-        if protocol.project_id != project_id or not isinstance(protocol, ModuleEvaluationProtocol):
+        if protocol.schema_version != "1.1":
+            raise PersistenceError(PersistenceErrorCode.STALE_REVISION, "refreeze legacy protocol with counters")
+        if protocol.target_counter != token_counter.identity or protocol.judge_counter != judge_token_counter.identity:
+            raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "frozen token counter differs")
+        if protocol.project_id != project_id:
             raise PersistenceError(PersistenceErrorCode.CORRUPT_RECORD, "invalid module evaluation protocol")
         if protocol.digest_sha256 != protocol_digest_sha256:
             raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "protocol digest differs")
@@ -437,6 +446,8 @@ def run_module_evaluation(
                         max_output_tokens=protocol.run_budget.target_output_reservation_tokens,
                         should_cancel=should_cancel,
                     )
+                    if response.model != protocol.target_model:
+                        raise PersistenceError(PersistenceErrorCode.REFERENCE_MISMATCH, "response model differs")
                     budget.record(response.usage)
                     _add_usage(entry["script_usage"], response.usage)
                 except (ProviderError, PersistenceError, Exception) as exc:
@@ -489,7 +500,7 @@ def run_module_evaluation(
                         "case_json": case_payload,
                         "response_json": response_payload,
                     })
-                    judge_prompt_tokens = token_counter.count(
+                    judge_prompt_tokens = judge_token_counter.count(
                         tuple(TargetMessage(role=item.role.value, content=item.content)
                               for item in judge_messages)
                     )

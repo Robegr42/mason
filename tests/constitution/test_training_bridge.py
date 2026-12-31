@@ -77,12 +77,14 @@ class TrainingBridgeTests(EvalFixture):
             event_id='bridge-dataset-claim', action='claim', reason='fixture',
             expected_revision=self.rev(),
         )
-        review_candidate(
-            self.store, project_id=PROJECT_ID, task_id='bridge-dataset-task',
-            actor_id='reviewer', review_id='bridge-dataset-review',
-            decision='approve', reason='fixture', applicable=True, useful=True,
-            compliant=True, expected_revision=self.rev(),
-        )
+        from mason.web.worker import invoke
+        database = Path(self.store._path)
+        invoke(dict(operation="service:training_data.review.review_dataset",
+                    database=database.name, root=str(database.parent),
+                    params=dict(project_id=PROJECT_ID, task_id='bridge-dataset-task',
+                                actor_id='reviewer', review_id='bridge-dataset-review',
+                                decision='approve', reason='fixture', applicable=True, useful=True,
+                                compliant=True, expected_revision=self.rev())))
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         path = export_dataset(
@@ -91,6 +93,69 @@ class TrainingBridgeTests(EvalFixture):
             run_id='bridge-export', expected_revision=self.rev(),
         )
         return case, digest, path
+
+
+    def test_adapted_checkpoint_eval_run(self):
+        from mason.contracts.canonical import canonical_sha256
+        from mason.constitution.training_data.adapted import AdaptedTarget
+        from mason.constitution.inference.experiment import run_inference_evaluation, inference_setup_digest
+        from mason.constitution.inference.errors import InferenceError
+        from mason.constitution.inference.budget import (CallableTokenCounter, ContextBudget,
+            InferenceBudget, TokenCounterIdentity)
+        from mason.constitution.inference.models import InferenceConfig, PromptSelectionPolicy
+        from mason.constitution.evaluation.protocol import freeze_protocol
+        from mason.constitution.providers import ProviderResponse
+        from tests.constitution.test_judges import fake_reply, judgment_payload, RESPONSE_TEXT
+        _, digest, path = self.package()
+        model = Path(path).parent / "checkpoint"
+        model.mkdir()
+        (model / "config.json").write_text("{}")
+        weights = model / "model.safetensors"
+        weights.write_bytes(b"fixture")
+        target = AdaptedTarget(self.store, project_id=PROJECT_ID, actor_id="author",
+            dataset_id="bridge-dataset", export_run_id="bridge-export", package_path=path,
+            manifest_digest=self.store.get_run(PROJECT_ID, "bridge-export").outputs[0].digest_sha256,
+            model_path=model, model_id="trained", trainer_run_id="external-1")
+        judge = FakeProvider(default_reply=fake_reply(judgment_payload()))
+        counter = CallableTokenCounter(identity=TokenCounterIdentity(counter_id='fake-counter', counter_revision='1', kind='exact', tokenizer_id='fake-tokenizer', tokenizer_revision='1', chat_template_sha256='a'*64, model_id=target.descriptor.model_id, model_revision=target.descriptor.model_revision), counter=lambda messages: sum(len(m.content.encode('utf-8')) + 16 for m in messages) + 4)
+        policy = PromptSelectionPolicy(policy_id='policy', version='1.0', profile='general')
+        context = ContextBudget(max_total_tokens=12000, reserved_output_tokens=500)
+        budget = InferenceBudget(max_calls=100, max_input_tokens=1000000, max_output_tokens=100000,
+                                 target_output_reservation_tokens=500, judgment_output_reservation_tokens=500)
+        arms = ('baseline', 'full', 'retrieved')
+        sources = {arm: 'fixture' for arm in arms}
+        versions = {'model': 'adapted', 'post_training': target.binding, 'judge': 'fake'}
+        versions['inference_setup_sha256'] = inference_setup_digest(
+            target_model=target.descriptor, judge_provider_id=judge.descriptor.provider_id,
+            judge_model_id=judge.descriptor.model_id, judge_model_revision=judge.descriptor.model_revision,
+            settings={}, context_budget=context, run_budget=budget, policy=policy, token_counter=counter)
+        seeds = {'target': 7, 'judge': 8}
+        proto_budget = {'max_calls':100, 'max_input_tokens':1000000, 'max_output_tokens':100000}
+        protocol = freeze_protocol(self.store, project_id=PROJECT_ID, protocol_id='protocol', dataset_id='training-eval',
+            dataset_digest=digest, actor_id='author', hypothesis='fixture', population='synthetic',
+            arms=arms, arm_sources=sources, versions=versions, seeds=seeds, budget=proto_budget,
+            metrics=('coverage',), tie_rule='tie', abstention_rule='abstain', advance_criterion='review',
+            design='controlled', expected_revision=self.rev())
+        config = InferenceConfig(project_id=PROJECT_ID, protocol_id='protocol', protocol_digest=canonical_sha256(protocol),
+            release_id='release', release_digest=self.release.digest_sha256, dataset_id='training-eval', dataset_digest=digest,
+            split='dev', actor_id='author', judge_id='judge', arms=arms, arm_sources=sources, versions=versions,
+            seeds=seeds, protocol_budget=proto_budget, metrics=('coverage',), settings={}, context_budget=context,
+            run_budget=budget, policy=policy, target_model=target.descriptor, judge_provider_id=judge.descriptor.provider_id,
+            judge_model_id=judge.descriptor.model_id, judge_model_revision=judge.descriptor.model_revision)
+
+        def evaluate():
+            return run_inference_evaluation(self.store, PROJECT_ID, config, target_model=target,
+                                            judge_provider=judge, token_counter=counter)
+        with patch.object(target._provider, "generate_target_text",
+                          return_value=ProviderResponse(text=RESPONSE_TEXT)) as generate_text:
+            run = evaluate()
+            self.assertEqual(run.status, "completed", run.failures)
+            self.assertEqual(self.store.get_eval_run(PROJECT_ID, run.run_id), run)
+            self.assertEqual(self.store.get_run(PROJECT_ID, run.run_id).parent_run_id, "bridge-export")
+            self.assertTrue(generate_text.called)
+            weights.write_bytes(b"changed")
+            with self.assertRaises(InferenceError):
+                evaluate()
 
     def options(self, path, **changes):
         options = dict(

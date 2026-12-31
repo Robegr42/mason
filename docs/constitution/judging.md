@@ -131,3 +131,7 @@ Toda escritura usa transacción y CAS; el par run + artefacto se confirma en una
 - No hay CLI específica de juicios, `mason run`, Task API, predictor de respuestas objetivo, exportador DPO, autenticación multiusuario ni puente al tracker.
 - La autorización usa la política local de gobernanza y actores seleccionados localmente; SQLite no cifra ni autentica. Un actor con acceso directo al archivo puede eludir las comprobaciones de la API.
 - `test` solo se juzga tras una apertura confirmatoria ya consumida; la calibración no abre test y las métricas no sustituyen la revisión humana ni la ratificación de una release.
+
+## Independencia de las etiquetas
+
+El estado `calibrated` exige al menos un emparejamiento y que todos los pares usados sean efectivamente independientes. Un conjunto mixto, una autoevaluación y una independencia desconocida conservan métricas descriptivas con estado `uncalibrated`. El campo `has_independent_human_gold` indica la presencia de algún par independiente. El tamaño y la cobertura se evalúan por separado.

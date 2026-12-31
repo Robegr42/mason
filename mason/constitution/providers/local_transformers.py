@@ -17,6 +17,7 @@ from mason.contracts.canonical import canonical_json_text
 
 from .errors import ProviderError, ProviderErrorCode
 from .ports import ProviderDescriptor, ProviderMessage, ProviderResponse, ProviderUsage
+from .render import render_chat
 
 
 class _TransformersRuntime:
@@ -68,17 +69,18 @@ class _TransformersRuntime:
             raise ProviderError(ProviderErrorCode.INVALID_REQUEST, "invalid max_new_tokens setting")
         try:
             tokenizer = self._tokenizer
+            templated = False
             if hasattr(tokenizer, "apply_chat_template"):
                 try:
-                    applied = tokenizer.apply_chat_template(
-                        [{"role": m.role.value, "content": m.content} for m in messages],
-                        tokenize=False,
-                        add_generation_prompt=True,
+                    applied = render_chat(
+                        tokenizer, [{"role": m.role.value, "content": m.content} for m in messages],
                     )
                     prompt = applied + "\nRESPONSE_SCHEMA: " + canonical_json_text(response_schema)
-                except Exception:
-                    pass
-            encoded = tokenizer(prompt, return_tensors="pt")
+                except Exception as exc:
+                    raise ProviderError(ProviderErrorCode.INVALID_REQUEST, "incompatible chat template") from exc
+                templated = True
+            options = {"add_special_tokens": False} if templated else {}
+            encoded = tokenizer(prompt, return_tensors="pt", **options)
             input_tokens = int(encoded["input_ids"].shape[-1])
             with self._torch.no_grad():
                 output = self._model.generate(
@@ -122,16 +124,17 @@ class _TransformersRuntime:
         prompt = "\n\n".join(f"{message.role.value}: {message.content}" for message in messages)
         try:
             tokenizer = self._tokenizer
+            templated = False
             if hasattr(tokenizer, "apply_chat_template"):
                 try:
-                    prompt = tokenizer.apply_chat_template(
-                        [{"role": m.role.value, "content": m.content} for m in messages],
-                        tokenize=False,
-                        add_generation_prompt=True,
+                    prompt = render_chat(
+                        tokenizer, [{"role": m.role.value, "content": m.content} for m in messages],
                     )
-                except Exception:
-                    pass
-            encoded = tokenizer(prompt, return_tensors="pt")
+                except Exception as exc:
+                    raise ProviderError(ProviderErrorCode.INVALID_REQUEST, "incompatible chat template") from exc
+                templated = True
+            options = {"add_special_tokens": False} if templated else {}
+            encoded = tokenizer(prompt, return_tensors="pt", **options)
             input_tokens = int(encoded["input_ids"].shape[-1])
             seed = settings.get("seed", 0)
             if type(seed) is not int:

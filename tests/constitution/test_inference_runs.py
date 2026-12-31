@@ -65,6 +65,36 @@ class InferenceTests(JudgeFixture):
             judge_model_id=judge.descriptor.model_id, judge_model_revision=judge.descriptor.model_revision)
         return config, target, judge, counter
 
+    def test_web_dev_with_strict_fixture_counter(self):
+        from mason.web.worker import invoke
+        from pathlib import Path
+        config, target, judge, _ = self.setup_run()
+        path = Path(self.store._path)
+        run = invoke({"operation": "service:inference.experiment.run_inference_evaluation",
+                      "database": path.name, "root": str(path.parent), "params": {
+                          "config": {"$inference_config": config.to_dict()}, "project_id": PROJECT_ID,
+                          "target_model": {"$fake_target": {"reply": RESPONSE_TEXT}},
+                          "judge_provider": {"$fake_provider": {"reply": canonical_json_text(judgment_payload())}},
+                          "token_counter": {"$token_counter": "fixture"},
+                      }})
+        self.assertEqual(run.status, "completed", run.failures)
+        self.assertEqual(self.store.get_eval_run(PROJECT_ID, run.run_id), run)
+
+    def test_web_active_release_checks_actor(self):
+        from mason.web.conversations import _instructions
+        text, metadata = _instructions(self.store._path, PROJECT_ID, "author")
+        self.assertEqual(metadata["digest"], self.release.digest_sha256)
+        self.assertTrue(metadata["rules"])
+        self.assertIn(metadata["rules"][0], text)
+        from mason.chat_profiles import ChatProfile
+        api = ChatProfile("test", "https://example.org/v1", "model", ())
+        with self.assertRaisesRegex(ValueError, "autorización"):
+            _instructions(self.store._path, PROJECT_ID, "author", api)
+        api = replace(api, allowed_releases=(self.release.digest_sha256,))
+        self.assertEqual(_instructions(self.store._path, PROJECT_ID, "author", api), (text, metadata))
+        with self.assertRaises(ValueError):
+            _instructions(self.store._path, PROJECT_ID, "other")
+
     def test_dev_arms_share_inputs_and_persist(self):
         config, target, judge, counter = self.setup_run()
         run = run_inference_evaluation(self.store, PROJECT_ID, config, target_model=target, judge_provider=judge, token_counter=counter)
@@ -277,3 +307,33 @@ class BudgetSafetyTests(unittest.TestCase):
         self.assertEqual([item.revision_id for item in selected.selected], ['rev-hard','rev-exception'])
         self.assertTrue(selected.selected[1].closure_required)
         self.assertEqual(selected.omitted[0].revision_id, 'rev-optional')
+
+
+class RelationPromptTests(unittest.TestCase):
+    def test_only_relation_condition_changes_effective_prompt(self):
+        entries = [
+            dict(entry_id="e"+i, basis="approved_revision", revision_id="r"+i,
+                 principle_id="p"+i, revision_digest_sha256=canonical_sha256(t),
+                 content_type="behavioral_principle", modality="obligation",
+                 language="es", text=t)
+            for i, t in [("1", "Entrega resumen."), ("2", "Entrega detalles.")]]
+        from mason.constitution.inference.budget import HeuristicTokenCounter
+        def render(condition, kind="overrides"):
+            snapshot = {"composition": {"sections": [{"entries": entries}]},
+                        "relations": [dict(relation_id="rel", kind=kind, status="active",
+                                           from_revision_id="r2", to_revision_id="r1",
+                                           condition=condition)]}
+            return compile_prompt(
+                snapshot, project_id="demo", release_id="r", release_version="1.0",
+                release_digest=canonical_sha256(snapshot), arm="full",
+                policy=PromptSelectionPolicy(policy_id="pol", version="1.0", profile="general"),
+                counter=HeuristicTokenCounter(),
+                budget=ContextBudget(max_total_tokens=4096, reserved_output_tokens=256, strict=False),
+                case_turns=(("user", "Informe"),))
+        a, b = render("permiso escrito"), render("permiso verbal")
+        self.assertNotEqual(a.messages, b.messages)
+        self.assertIn("r2 prevalece sobre r1", a.messages[0].content)
+        self.assertIn("permiso escrito", a.messages[0].content)
+        self.assertIn("r2 es excepción de r1", render("solo hoy", "exception_to").messages[0].content)
+        with self.assertRaises(InferenceError):
+            render("sin resolver", "conflicts_with")

@@ -814,7 +814,7 @@ def compute_calibration(labels, judgments, comparisons=()) -> dict[str, object]:
     matched = len(pairs)
     independent_count = independence_counts.get("independent", 0)
     has_independent = independent_count > 0
-    status = "calibrated" if matched > 0 else "uncalibrated"
+    status = "calibrated" if matched and independent_count == matched else "uncalibrated"
     if matched == 0 or independence_counts.get("unknown", 0) > 0:
         independence_status = "unknown"
     elif independence_counts.get("not_independent", 0) > 0:
