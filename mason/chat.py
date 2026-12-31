@@ -1,94 +1,41 @@
-import typer
-from rich.console import Console
+"""Single-turn CLI entry point for Mason's Lingo conversation service."""
+import asyncio
+from pathlib import Path
 
-console = Console()
+import typer
+
 
 def chat(
-    model_path: str = typer.Argument(..., help="Path to the model (e.g., ./merged_model) or HF ID."),
-    prompt: str = typer.Argument(..., help="Text prompt to send to the model."),
-    system: str = typer.Option(None, help="Optional system prompt to set context (e.g., 'You are a pirate')."),
-    device: str = typer.Option("auto", help="Device to use (e.g., 'cpu', 'cuda', 'auto')."),
-    max_new_tokens: int = typer.Option(1024, help="Maximum number of tokens to generate."),
-    use_template: bool = typer.Option(True, help="Use the tokenizer's chat template if available.")
+    model_path: str = typer.Argument(..., help="Local Transformers directory or api:PROFILE."),
+    prompt: str = typer.Argument(..., help="Message to send."),
+    system: str | None = typer.Option(None, help="Literal system instruction."),
+    device: str = typer.Option("auto", help="auto, cuda or cpu"),
+    max_new_tokens: int = typer.Option(1024, min=1, max=8192),
+    allow_api: bool = typer.Option(False, "--allow-api", help="Send prompt and system to the selected API."),
+    use_template: bool = typer.Option(True, help="Use the model chat template."),
 ):
-    """
-    Simple chat command to generate text from a model using its specific chat template.
-    """
-    import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    """Send a message through Lingo. API use requires an explicit profile and --allow-api."""
+    from .chat_profiles import select_profile
+    try:
+        profile = select_profile(model_path, allow_api)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    if profile and (device != "auto" or not use_template):
+        raise typer.BadParameter("Device and chat template options apply only to local models")
+    if not profile and not Path(model_path).is_dir():
+        raise typer.BadParameter("A local model directory is required")
 
-    console.print(f"[bold blue]Loading model from:[/bold blue] {model_path}")
+    async def run():
+        from .conversation import open_conversation
+        async with open_conversation(model_path, system or "Eres un asistente útil.",
+                                     emit=lambda _: None, device=device, profile=profile,
+                                     max_new_tokens=max_new_tokens, use_template=use_template) as app:
+            return await app.chat(prompt)
 
     try:
-        # Load Model
-        model = AutoModelForCausalLM.from_pretrained(
-            model_path,
-            return_dict=True,
-            dtype=torch.bfloat16,
-            device_map=device,
-            trust_remote_code=True
-        )
-
-        tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
-
-        # Ensure pad token is set
-        if tokenizer.pad_token is None:
-            tokenizer.pad_token = tokenizer.eos_token
-
-        console.print(f"[bold yellow]Generating response...[/bold yellow]")
-
-        # 1. Construct the Message History
-        messages = []
-
-        if system:
-            messages.append({"role": "system", "content": system})
-
-        messages.append({"role": "user", "content": prompt})
-
-        # 2. Apply Chat Template (The magic part)
-        # This converts [{"role": "user", "content": "hi"}] -> "[INST] hi [/INST]" (or whatever the model needs)
-        if use_template and hasattr(tokenizer, "apply_chat_template") and tokenizer.chat_template:
-            try:
-                console.print("[dim]Applying chat template...[/dim]")
-                input_ids = tokenizer.apply_chat_template(
-                    messages,
-                    add_generation_prompt=True, # Tells model: "It's your turn to speak now"
-                    return_tensors="pt"
-                ).to(model.device)
-            except Exception as template_error:
-                console.print(f"[bold red]Template Error:[/bold red] {template_error}")
-                console.print("[dim yellow]Falling back to raw prompt...[/dim yellow]")
-                input_ids = tokenizer(prompt, return_tensors="pt").input_ids.to(model.device)
-        else:
-            # Fallback: No template found or requested, just raw text
-            if use_template:
-                console.print("[dim yellow]No chat template found in tokenizer, using raw prompt.[/dim yellow]")
-
-            raw_text = prompt
-            if system:
-                raw_text = f"System: {system}\nUser: {prompt}\nAssistant:"
-
-            input_ids = tokenizer(raw_text, return_tensors="pt").input_ids.to(model.device)
-
-        # 3. Generate
-        with torch.no_grad():
-            outputs = model.generate(
-                input_ids=input_ids,
-                max_new_tokens=max_new_tokens,
-                pad_token_id=tokenizer.pad_token_id,
-                do_sample=True,
-                temperature=0.7
-            )
-
-        # 4. Decode only the new tokens (response)
-        # We slice the output to exclude the input prompt so we don't print the question again
-        generated_ids = outputs[0][len(input_ids[0]):]
-        response = tokenizer.decode(generated_ids, skip_special_tokens=True)
-
-        console.print("\n[bold green]--- Model Output ---[/bold green]")
-        console.print(response)
-        console.print("[bold green]--------------------[/bold green]\n")
-
-    except Exception as e:
-        console.print(f"[bold red]Error during generation:[/bold red] {e}")
-        raise typer.Exit(code=1)
+        reply = asyncio.run(run())
+        typer.echo(reply.content)
+    except Exception as exc:
+        hint = "Check API profile and credentials." if profile else "Check model and chat template."
+        typer.echo(f"Conversation failed ({type(exc).__name__}). {hint}", err=True)
+        raise typer.Exit(1) from None

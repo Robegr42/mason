@@ -98,3 +98,21 @@ button.plain { border:1px solid var(--line); border-radius:8px; padding:.48rem .
 @media (max-width:1050px) { .quick-grid { grid-template-columns:1fr; } .quick-grid .card { min-height:0; } .context-grid { grid-template-columns:1fr 1fr; } }
 @media (max-width:780px) { .topbar { padding:0 1rem; height:68px; } .shell { display:block; } .sidebar { position:sticky; top:0; z-index:2; border-right:0; border-bottom:1px solid var(--line); flex-direction:row; gap:.1rem; overflow:auto; padding:.4rem; } .sidebar button { white-space:nowrap; font-size:.83rem; padding:.55rem .7rem; } .sidebar-note { display:none; } main { padding:1.4rem 1rem 3rem; } .split { grid-template-columns:1fr; } .list-panel { max-height:340px; } .context-grid { grid-template-columns:1fr; } .detail-grid,.parameter-list { grid-template-columns:1fr; } }
 @media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+
+#view-chat aside { overflow-wrap:anywhere; }
+#view-chat aside label, #chat-status { margin-bottom:1rem; }
+#chat-status { margin-top:1rem; font-size:.88rem; }
+#conversation { height:clamp(230px,45vh,560px); overflow:auto; padding:.35rem; }
+#conversation:empty::after { content:"Tu conversación aparecerá aquí."; color:var(--muted); }
+.message { display:flex; margin-bottom:1rem; }
+.message.user { justify-content:flex-end; }
+.message-card { max-width:92%; padding:.85rem 1rem; background:var(--surface2); border-radius:13px 13px 13px 2px; }
+.user .message-card { border:1px solid var(--line); background:var(--surface); border-radius:13px 13px 2px; }
+.message-card .message-label { color:var(--accent); font-size:.8rem; font-weight:bold; margin-bottom:.25rem; }
+.message-card .message-content { color:var(--ink); margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.streaming .message-content::after { content:" ▍"; color:var(--accent); }
+#chat-input { resize:none; font-family:inherit; min-height:68px; }
+#composer { margin-top:.8rem; }
+#chat-path[hidden], #chat-api[hidden] { display:none; }
+#chat-rules { overflow-wrap:anywhere; }
+#chat-destination { overflow-wrap:anywhere; font-weight:600; }

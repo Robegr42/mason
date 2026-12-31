@@ -640,15 +640,18 @@ wheels = [
 
 [[package]]
 name = "lingo-ai"
-version = "0.3.1"
+version = "2.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "httpx" },
     { name = "openai" },
+    { name = "purely" },
     { name = "pydantic" },
+    { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/89/e3/258e4c5d8c9c1bc2b59c9b6f1cf6d4a246071bc3f51a5e9b0c030e2e0e0c/lingo_ai-0.3.1.tar.gz", hash = "sha256:5dee322c010a29098348c8370d0adf75b09e8d9e61e6f1f965ad1c713ca95344", size = 51221 }
+sdist = { url = "https://files.pythonhosted.org/packages/d7/75/19c597a01adc7422b00e2ea2869bc7fce0f59f9b4898ccc2d26abca05f2a/lingo_ai-2.2.1.tar.gz", hash = "sha256:59cb05e0d578a832b9382547d7b685b42aed5183851180b10aea5e0886a16505", size = 349041, upload-time = "2026-10-21T20:33:26.728Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/63/483b6ce776f11c12d3106de91fab5e5eadcaa7a6ef6b1f604f9ca4033b70/lingo_ai-0.3.1-py3-none-any.whl", hash = "sha256:932a2f3725d51157c00702a09839c38d9359ea4511a633878117c3e5694d1688", size = 18160 },
+    { url = "https://files.pythonhosted.org/packages/22/f3/0791f49bda8ed4d6720d5ab7d96cac951677118f59d49a95dc915a42d47a/lingo_ai-2.2.1-py3-none-any.whl", hash = "sha256:53861f52a70231ca2d5bea6bed6c37298ccdec75ade4e9ee44fa447af8b70389", size = 41445, upload-time = "2026-10-21T20:33:25.701Z" },
 ]
 
 [[package]]
@@ -733,6 +736,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "beaver-db" },
+    { name = "httpx" },
     { name = "lingo-ai" },
     { name = "llama-cpp-python" },
     { name = "peft" },
@@ -745,7 +749,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "beaver-db", specifier = ">=1.0.0" },
-    { name = "lingo-ai", specifier = ">=0.3.1" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "lingo-ai", specifier = "==2.2.1" },
     { name = "llama-cpp-python", specifier = ">=0.3.16" },
     { name = "peft", specifier = ">=0.18.0" },
     { name = "rich", specifier = ">=14.2.0" },
@@ -1349,6 +1354,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/e0/95/992c8816a74016eb095e73585d747e0a8ea21a061ed3689474fabb29a395/psutil-7.1.3-cp36-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:56d974e02ca2c8eb4812c3f76c30e28836fffc311d55d979f1465c1feeb2b68b", size = 264635 },
     { url = "https://files.pythonhosted.org/packages/55/4c/c3ed1a622b6ae2fd3c945a366e64eb35247a31e4db16cf5095e269e8eb3c/psutil-7.1.3-cp37-abi3-win_amd64.whl", hash = "sha256:f39c2c19fe824b47484b96f9692932248a54c43799a84282cfe58d05a6449efd", size = 247633 },
     { url = "https://files.pythonhosted.org/packages/c9/ad/33b2ccec09bf96c2b2ef3f9a6f66baac8253d7565d8839e024a6b905d45d/psutil-7.1.3-cp37-abi3-win_arm64.whl", hash = "sha256:bd0d69cee829226a761e92f28140bec9a5ee9d5b4fb4b0cc589068dbfff559b1", size = 244608 },
+]
+
+[[package]]
+name = "purely"
+version = "1.2.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/f9/b7c776b84e50b91e21e1d9a8a625a850df096d8fe04e0c6efa242bdb23b1/purely-1.2.1.tar.gz", hash = "sha256:94f01d5ce99a7c0c02fbddfeee3c54700993d3bfaeffe8b80cea41ef3cb903e9", size = 59241, upload-time = "2026-11-08T00:33:31.309Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/65/c1/61b01b712703e78e46b280822f7b3f0b84378cb5079c91a6fbae2a3c1024/purely-1.2.1-py3-none-any.whl", hash = "sha256:a100aa9028ebf26d876eb9a4b6deeb8d235f091c2bf2ad6f95b1d9e1ca922799", size = 9832, upload-time = "2026-11-08T00:33:30.256Z" },
 ]
 
 [[package]]

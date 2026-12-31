@@ -1,6 +1,7 @@
 "use strict";
 
 const state = { csrf: "", operations: [], selected: null, task: null, view: "overview", jobsTimer: null };
+const csrfHeader = () => state.csrf;
 const $ = (id) => document.getElementById(id);
 
 function element(tag, className, text) {
@@ -23,9 +24,17 @@ function context() {
     actor: $("actor").value.trim() };
 }
 
+let previousContext;
 function saveContext() {
   const value = context();
-  sessionStorage.setItem("mason-web-context", JSON.stringify(value));
+  const next = JSON.stringify(value);
+  if (previousContext !== next) {
+    state.task = state.selected = null;
+    for (const id of ["review-list", "review-detail", "operation-detail", "job-list", "projects"]) clear($(id));
+    window.dispatchEvent(new Event("mason-context"));
+    previousContext = next;
+  }
+  sessionStorage.setItem("mason-web-context", next);
 }
 
 function loadContext() {
@@ -38,12 +47,14 @@ function loadContext() {
 }
 
 async function api(path, options = {}) {
+  const before = JSON.stringify(context());
   const headers = { "X-Mason-CSRF": state.csrf };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(path, { method: options.body === undefined ? "GET" : "POST",
     headers, body: options.body === undefined ? undefined : JSON.stringify(options.body),
     cache: "no-store", credentials: "same-origin" });
   const payload = await response.json();
+  if (before !== JSON.stringify(context())) throw new Error("El contexto cambió. Actualiza la vista.");
   if (!response.ok || !payload.ok) {
     const problem = payload.error || {};
     throw new Error(`${problem.code || response.status}: ${problem.message || "Operación fallida"}`);
@@ -166,7 +177,7 @@ function renderOperations() {
   const domain = $("operation-domain").value;
   const kind = $("operation-kind").value;
   const filtered = state.operations.filter((op) => (!kind || op.kind === kind) &&
-    (!domain || op.domain === domain) && (!search || `${op.label} ${op.domain} ${op.description || ""}`.toLocaleLowerCase().includes(search)));
+    (!domain || op.domain === domain) && (!search || `${op.id} ${op.label} ${op.domain} ${op.description || ""}`.toLocaleLowerCase().includes(search)));
   box.append(element("p", "quiet", `${filtered.length} operaciones`));
   for (const op of filtered.slice(0, 250)) {
     const button = element("button", "list-item");
@@ -242,6 +253,7 @@ async function refreshJobs() {
   const box = $("job-list");
   try {
     const data = await api("/api/jobs");
+    data.jobs = data.jobs.filter(job => Object.entries(context()).every(([k,v]) => job.context[k] === v));
     clear(box);
     if (!data.jobs.length) box.append(element("p", "quiet", "No hay trabajos en este proceso."));
     for (const job of data.jobs) {
@@ -263,6 +275,7 @@ async function refreshJobs() {
 
 async function start() {
   loadContext();
+  previousContext = JSON.stringify(context());
   for (const node of document.querySelectorAll("[data-view]")) node.addEventListener("click", () => show(node.dataset.view));
   for (const node of document.querySelectorAll("[data-go]")) node.addEventListener("click", () => show(node.dataset.go));
   for (const key of ["database", "project", "actor"]) $(key).addEventListener("change", saveContext);
@@ -276,6 +289,7 @@ async function start() {
     const session = await response.json();
     if (!response.ok || !session.ok) throw new Error("No se pudo abrir la sesión local.");
     state.csrf = session.csrf;
+    window.dispatchEvent(new Event("mason-ready"));
     $("workspace-root").textContent = `Raíz: ${session.root}`;
     const catalog = await api("/api/catalog");
     state.operations = catalog.operations;

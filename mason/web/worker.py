@@ -137,6 +137,9 @@ def decode(value: Any, *, depth: int = 0) -> Any:
         if not isinstance(raw, dict):
             raise ValueError("$class value must be an object")
         return cls(**{key: decode(item, depth=depth + 1) for key, item in raw.items()})
+    if len(value) == 1 and "$inference_config" in value:
+        from mason.constitution.inference.models import InferenceConfig
+        return InferenceConfig.from_dict(value["$inference_config"])
     if len(value) == 1 and "$fake_provider" in value:
         from mason.constitution.providers.fake import FakeProvider, FakeReply
         data = value["$fake_provider"]
@@ -217,7 +220,29 @@ def invoke(request: dict[str, Any]) -> Any:
     missing = {item["name"] for item in operation["params"] if item["required"]} - set(params)
     if missing:
         raise ValueError("required parameters missing: " + ", ".join(sorted(missing)))
-    kwargs = {key: decode(value) for key, value in params.items()}
+    # Derive strict counters only from the actual server-side fixture instances.
+    automatic = {key for key in ("token_counter", "judge_token_counter")
+                 if params.get(key) == {"$token_counter": "fixture"}}
+    kwargs = {key: decode(value) for key, value in params.items() if key not in automatic}
+    if automatic:
+        from mason.constitution.inference.budget import synthetic_counter
+        from mason.constitution.inference.ports import FakeTargetModel, TargetModelDescriptor
+        from mason.constitution.providers.fake import FakeProvider
+        for key in automatic:
+            if key == "judge_token_counter":
+                judge = kwargs.get("judge_provider")
+                if not isinstance(judge, FakeProvider):
+                    raise ValueError("fixture counter requires a fake judge")
+                descriptor = judge.descriptor
+            else:
+                target = kwargs.get("target_model")
+                if isinstance(target, FakeTargetModel):
+                    descriptor = target.descriptor
+                elif isinstance(target, TargetModelDescriptor) and target.is_fake:
+                    descriptor = target
+                else:
+                    raise ValueError("fixture counter requires a fake target")
+            kwargs[key] = synthetic_counter(descriptor)
     if operation["kind"] == "repository":
         from mason.constitution.persistence import SQLiteStore
         database = guarded_path(request.get("database", ""), root)

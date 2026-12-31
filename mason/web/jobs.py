@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import operation_by_id
+from mason.chat_profiles import worker_environment
 from .worker import guard_named_paths, guarded_path
 
 
@@ -91,6 +92,7 @@ class Job:
     operation: str
     kind: str
     created_at: float
+    context: dict = field(default_factory=dict)
     status: str = "running"
     finished_at: float | None = None
     exit_code: int | None = None
@@ -99,7 +101,7 @@ class Job:
     process: subprocess.Popen[bytes] | None = field(default=None, repr=False)
 
     def public(self) -> dict[str, Any]:
-        return {"job_id": self.job_id, "operation": self.operation, "kind": self.kind,
+        return {"context": self.context, "job_id": self.job_id, "operation": self.operation, "kind": self.kind,
                 "created_at": self.created_at, "finished_at": self.finished_at,
                 "status": self.status, "exit_code": self.exit_code,
                 "output": self.output, "truncated": self.truncated}
@@ -112,7 +114,7 @@ class JobManager:
         self._lock = threading.Lock()
 
     def _environment(self) -> dict[str, str]:
-        environment = dict(os.environ)
+        environment = worker_environment()
         package_root = str(Path(__file__).resolve().parents[2])
         environment["PYTHONPATH"] = package_root + os.pathsep + environment.get("PYTHONPATH", "")
         environment.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
@@ -137,6 +139,13 @@ class JobManager:
         values = request.get("params", {})
         if not isinstance(values, dict):
             raise ValueError("params must be an object")
+        context = {key: request.get(key) or "" for key in ("database", "project", "actor")}
+        if not all(isinstance(value, str) for value in context.values()):
+            raise ValueError("invalid job context")
+        for key in ("database", "project", "actor"):
+            name = key if operation["kind"] == "cli" or key == "database" else key + "_id"
+            if context[key] and values.get(name) not in (None, "", context[key]):
+                raise ValueError("El contexto de la operación difiere del seleccionado.")
         database = request.get("database")
         if operation["requires_database"]:
             database = str(guarded_path(database, self.root))
@@ -160,7 +169,7 @@ class JobManager:
             if sum(job.status == "running" for job in self._jobs.values()) >= MAX_ACTIVE_JOBS:
                 raise ValueError("too many active local jobs")
             job_id = secrets.token_urlsafe(18)
-            job = Job(job_id=job_id, operation=identifier, kind=operation["kind"], created_at=time.time())
+            job = Job(job_id=job_id, operation=identifier, kind=operation["kind"], context=context, created_at=time.time())
             self._jobs[job_id] = job
             self._prune()
         try:

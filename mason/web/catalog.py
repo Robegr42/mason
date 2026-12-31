@@ -139,6 +139,8 @@ def command_catalog() -> tuple[dict[str, Any], ...]:
             return
         params = []
         for parameter in command.params:
+            if path == ("chat",) and parameter.name == "allow_api":
+                continue
             params.append({
                 "name": parameter.name,
                 "kind": parameter.param_type_name,
@@ -152,9 +154,15 @@ def command_catalog() -> tuple[dict[str, Any], ...]:
                 "nargs": parameter.nargs,
                 "help": getattr(parameter, "help", None) or "",
             })
+        description = (command.help or "").split("\n")[0]
+        if path == ("chat",):
+            description = "Chat local de un turno. Para elegir una API usa Conversar."
+            for param in params:
+                if param["name"] == "model_path":
+                    param["help"] = "Directorio local de Transformers."
         unavailable = path in (("export",), ("web",), ("constitution", "review", "guide"))
         entries.append({"id": "cli:" + "/".join(path), "kind": "cli", "domain": path[1] if len(path) > 1 else "mason",
-                        "label": " ".join(path), "description": (command.help or "").split("\n")[0],
+                        "label": " ".join(path), "description": description,
                         "path": list(path), "params": params, "requires_database": any(p["name"] == "database" for p in params),
                         "available": not unavailable,
                         "unavailable_reason": ("El exportador GGUF todavía termina en NotImplemented." if path == ("export",)

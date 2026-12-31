@@ -25,6 +25,10 @@ Inventario congelado sobre `main` en `1760ef8` (CAI-25 integrado), 2026-12-29. S
 | Módulos e idiomas | 25 funciones; CLI propia | Formularios y banco de trabajo | Comandos y servicios registrados |
 | `mason.data` | Contratos DocumentIR y registro, sin pipeline operativo general en este checkout | Información de estado | Sin operación que simular |
 
+## Cambios posteriores al inventario
+
+`Conversar` usa las rutas de sesión propias de Mason. La búsqueda incluye el identificador de cada servicio. Se comprobaron los contratos de `review_dataset` y una evaluación de desarrollo con contador de prueba estricto a través del ejecutor web. Los recuentos anteriores miden registro, sin garantizar la ejecución de todas las combinaciones.
+
 **Criterio:** un flujo es operable cuando su comando o función de aplicación se puede seleccionar, sus parámetros son suministrables y el resultado o error de dominio se devuelve sin saltar el servicio existente. El banco avanzado no reemplaza las vistas guiadas para revisión; permite ejercer contratos todavía sin CLI. Un catálogo amplio no demuestra que cada operación compleja tenga un formulario semántico ni que cada combinación de parámetros se haya probado. Las clases de modelos, validadores, funciones privadas y `close` no son flujos de usuario. Las rutas de corpus de otro worktree no entran hasta integrarse.
 
-La matriz se regenera y verifica en pruebas contra el catálogo real. El bloqueo de métodos internos del repositorio es una frontera de seguridad, no una excepción a un flujo de aplicación. El servidor no autoejecuta modelos ni descarga pesos al abrir la web; `chat` y `merge` requieren selección explícita de rutas locales.
+La matriz se regenera y verifica en pruebas contra el catálogo real. El bloqueo de métodos internos del repositorio es una frontera de seguridad, no una excepción a un flujo de aplicación. El servidor no autoejecuta modelos ni descarga pesos al abrir la web. En Operaciones, `chat` y `merge` requieren rutas locales. Los perfiles de API están disponibles en Conversar y en la CLI de chat.

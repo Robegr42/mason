@@ -7,6 +7,7 @@
   <title>Mason · Web local</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
+  <script src="/chat.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#content">Saltar al contenido</a>
@@ -17,6 +18,7 @@
   <div class="shell">
     <nav class="sidebar" aria-label="Secciones principales">
       <button type="button" data-view="overview" aria-current="page">Inicio</button>
+      <button type="button" data-view="chat">Conversar</button>
       <button type="button" data-view="review">Revisión</button>
       <button type="button" data-view="operations">Operaciones</button>
       <button type="button" data-view="jobs">Trabajos</button>
@@ -44,6 +46,30 @@
           <article class="card"><span class="card-index">03</span><h2>Ejecuciones locales</h2><p>Las operaciones largas corren fuera de la petición HTTP. Su resultado web es temporal.</p><button type="button" data-go="jobs">Ver trabajos</button></article>
         </div>
         <p class="boundary">La web escucha solo en <code>127.0.0.1</code>. Los IDs de actor siguen siendo selección local; no constituyen login.</p>
+      </section>
+
+      <section id="view-chat" class="view" hidden>
+        <div class="page-heading"><p class="eyebrow">Lingo · Conversaciones</p><h1>Conversar</h1>
+          <p id="chat-context"></p></div>
+        <div class="split">
+          <aside class="card">
+            <label>Motor<select id="chat-engine"><option value="local">Transformers local</option><option value="demo">Simulación sin modelo</option></select></label>
+            <label id="chat-path">Directorio del modelo<input id="chat-model" placeholder="modelos/mi-modelo" autocomplete="off"></label>
+            <div id="chat-api" hidden>
+              <p id="chat-destination"></p>
+              <label><input type="checkbox" id="chat-consent" autocomplete="off">Autorizo enviar a esta API mis mensajes, el historial y las instrucciones del sistema, incluidas las reglas activas. El proveedor podría conservarlos.</label>
+            </div>
+            <p class="quiet" id="chat-status" role="status"></p>
+            <details><summary>Reglas y relaciones</summary><p id="chat-rules"></p></details>
+            <div class="actions"><button id="chat-reset" class="secondary">Reiniciar</button>
+            <button id="chat-stop" class="danger" disabled>Detener y cerrar</button></div>
+          </aside>
+          <div class="card">
+            <div id="conversation" role="log" aria-label="Conversación"></div>
+            <form id="composer"><label>Mensaje<textarea id="chat-input" maxlength="16000" rows="2" required placeholder="Escribe tu consulta…"></textarea></label>
+            <div class="actions"><button id="chat-send" class="primary">Enviar</button><span class="quiet">Mayús + Intro para otra línea</span></div></form>
+          </div>
+        </div>
       </section>
 
       <section id="view-review" class="view" hidden>

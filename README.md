@@ -14,7 +14,29 @@ The core of MASON is **Synthetic Optimization**: it uses strong "judge" LLMs (li
 
 **The goal: Stop building complex RAG pipelines and start training small, expert models that *already know* your domain.**
 
-## 🌟 Key Features
+## Local workflows available now
+
+From a Python 3.13 installation of this checkout, run `mason web --root /path/to/workspace`. In **Conversar**, choose a local Transformers directory, a simulation or an explicitly configured API profile. All three use Lingo 2.2.1. Local mode is the default. To apply a constitution, select a database, project and actor with an active ratified release in **Inicio**. For a single local message, use `mason chat /path/to/model "Hello"`. For an OpenAI-compatible endpoint, [configure a chat profile](docs/web/usage.md#perfiles-de-api) and run `mason chat api:lab "Hello" --allow-api`.
+
+See [web usage](docs/web/usage.md), [inference](docs/constitution/inference.md) and [post-training evaluation](docs/constitution/post-training-bridge.md). The following end-to-end pipeline is a design proposal. YAML execution through `mason run`, built-in training and GGUF export remain pending.
+
+## Running tests
+
+Use Python 3.13 in the project environment. For daily work run the quick suite and the modules you changed. Run full discovery before merging or publishing.
+
+```bash
+# Quick checks
+.venv/bin/python -W error::ResourceWarning -m unittest tests.quick
+
+# Full discovery
+.venv/bin/python -W error::ResourceWarning -m unittest discover -s tests -t .
+```
+
+On Linux, prefix either command with `TMPDIR=/dev/shm` to speed up temporary SQLite databases when enough shared memory is available. Use the default temporary directory for disk-specific checks.
+
+The quick selection in `tests/quick.py` covers contracts, constitutional rules, permissions, ratification, split isolation, evaluation, chat and the local web interface. It uses standard unittest names. Keep shared setup in fixtures without test methods so discovery runs each case once.
+
+## 🌟 Planned features
 
   * **Synthetic Data Generation:** Automatically generate high-quality instruction-following datasets from your local documents (`.pdf`, `.docx`, `.pptx`, `.md`, `.html`, `.xml`, etc.).
   * **Flexible Model Support:** Adapt **any** model available on the Hugging Face `transformers` library.

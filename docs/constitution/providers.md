@@ -2,15 +2,9 @@
 
 `mason.constitution.providers` y `mason.constitution.prompts` implementan CAI-04 y ampliaciones de CAI-18: un puerto mínimo de proveedor generativo, un `FakeProvider` determinista, plantillas versionadas, validación estructurada, autorización de red, presupuestos, reintentos acotados, caché y registro en `RunStore`. Desde CAI-18 existe además un adaptador local Transformers **opt-in** y un contrato específico para transmisión de insumos de evaluación. El proveedor devuelve datos; nunca recibe autoridad de escritura, ratificación ni cambio de permisos.
 
-## Decisión sobre `lingo-ai`
+## Lingo y proveedores de evaluación
 
-Se inspeccionó el checkout local `/home/robe/Projects/lingo` (el paquete se identifica como `lingo-ai` `2.2.1`, licencia MIT) y la declaración de Mason en `pyproject.toml`/`uv.lock`:
-
-- El lock declara `lingo-ai==0.3.1`, pero el paquete no está instalado en `.venv` (`importlib.util.find_spec("lingo_ai")` devuelve `None`) y el checkout local no coincide con la versión fijada.
-- Su API es asíncrona y se apoya en Pydantic, OpenAI y httpx; expone uso de tokens, pero no un coste monetario fiable ni una revisión de modelo verificable de forma uniforme.
-- Esa API no es un puente ya integrado en Mason ni una garantía de generación estructurada con las garantías de este lote.
-
-Por ello no se crea `mason/constitution/providers/lingo.py` y el adaptador real queda diferido. El puerto propio permite probar todo el harness offline y deja la integración futura como opt-in, sin cargar SDKs al importar el núcleo.
+Mason usa `lingo-ai==2.2.1` en la CLI de chat y en la web. `mason.conversation` crea una instancia de `lingo.Lingo` por sesión con Transformers local, simulación o un [perfil de API autorizado](../web/usage.md#perfiles-de-api). Las tareas de extracción y de juicio estructurado conservan los puertos de CAI-04, sus validaciones y sus permisos. La adopción del motor conversacional no autoriza procesamiento remoto.
 
 ## Puerto y tipos
 
@@ -110,7 +104,7 @@ Solo se guardan resultados ya validados como JSON canónico, nunca respuestas cr
 
 ## Límites actuales
 
-- No hay adaptador remoto ni integración con `lingo-ai`; el adaptador local Transformers es opt-in y la suite normal no importa sus bibliotecas ni descarga modelos. No se ha ejecutado un modelo real en la verificación offline.
+- No hay adaptador remoto de generación estructurada; el adaptador local Transformers es opt-in y la suite normal no importa sus bibliotecas ni descarga modelos. No se ha ejecutado un modelo real en la verificación offline.
 - Las plantillas preparan extracción (CAI-05), verificación (CAI-06) y juicio conductual (CAI-18); no implementan por sí solas un juez semántico fiable, extracción de `Candidate` ni evaluación conductual completa de CAI-19.
 - La validación JSON y el delimitado de datos reducen el riesgo de prompt injection, pero no lo eliminan: ninguna salida del modelo adquiere autoridad normativa por sí sola.
 - No se fijan precios reales ni se prometen presupuestos monetarios exactos sin estimación y uso fiables del proveedor.

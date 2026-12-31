@@ -42,6 +42,8 @@ class CatalogTests(unittest.TestCase):
             model.mkdir()
             argv = command_argv("cli:chat", {"model_path": "model", "prompt": "--sneaky"}, root)
             self.assertEqual(argv[-3:], ["--", str(model), "--sneaky"])
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                command_argv("cli:chat", {"model_path": "model", "allow_api": True, "prompt": "hi"}, root)
             with self.assertRaises(ValueError):
                 command_argv("cli:chat", {"model_path": "absent", "prompt": "hi"}, root)
             with self.assertRaises(ValueError):
@@ -101,6 +103,52 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return {"X-Mason-CSRF": json.loads(data)["csrf"]}
 
+    def test_lingo_session_and_reset(self):
+        headers = {**self.auth(), "Origin": self.server.origin}
+        body = {"model": ":demo", "turn": 1, "content": "hola", "database": "demo.sqlite"}
+        self.assertEqual(self.request("POST", "/api/chat", body=body, headers=self.auth())[0], 403)
+        for n in (1, 2):
+            body["turn"] = n
+            status, _, data = self.request("POST", "/api/chat", body=body, headers=headers)
+            self.assertEqual(status, 200)
+            start, token, end = map(json.loads, data.splitlines())
+            self.assertEqual(start["type"], "turn_started")
+            self.assertEqual(token["text"], end["message"]["content"])
+            self.assertIn(f"turno {n}", token["text"])
+            body["session_id"] = start["session_id"]
+        self.assertEqual(self.request("POST", "/api/chat", body=body, headers=headers)[0], 400)
+        body.update(database="other.sqlite", turn=3)
+        self.assertEqual(self.request("POST", "/api/chat", body=body, headers=headers)[0], 400)
+        self.assertEqual(self.request("POST", "/api/chat/close", body=body, headers=headers)[0], 200)
+        self.assertFalse(self.server.chats.sessions)
+
+    def test_lingo_api_profile_consent_and_history(self):
+        from tests.test_conversation import chat_server
+
+        headers = {**self.auth(), "Origin": self.server.origin}
+        with chat_server() as calls:
+            self.assertEqual(self.request("GET", "/api/chat/profiles")[0], 403)
+            status, _, data = self.request("GET", "/api/chat/profiles", headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(set(json.loads(data)["profiles"][0]), {"name", "destination", "model"})
+            body = {"model": "api:v1", "turn": 1, "content": "uno", "database": "demo.sqlite"}
+            for invalid in ({"allow_api": "true"}, {"allow_api": True, "model": "api:unknown"}):
+                self.assertEqual(self.request("POST", "/api/chat", body=body | invalid, headers=headers)[0], 400)
+            self.assertFalse(calls)
+            for turn, prompt in enumerate(("uno", "dos"), 1):
+                body.update(turn=turn, content=prompt, allow_api=True)
+                status, _, data = self.request("POST", "/api/chat", body=body, headers=headers)
+                self.assertEqual(status, 200)
+                events = list(map(json.loads, data.splitlines()))
+                self.assertEqual(events[-1]["type"], "turn_completed", events)
+                self.assertEqual(events[1]["text"], "hola")
+                body["session_id"] = events[0]["session_id"]
+            self.assertEqual([m["content"] for m in calls[-1][1]["messages"][1:]], ["uno", "hola", "dos"])
+            for change in ({"model": "api:redirect"}, {"allow_api": False}):
+                self.assertEqual(self.request("POST", "/api/chat", body=body | change | {"turn": 3},
+                                              headers=headers)[0], 400)
+            self.assertEqual(len(calls), 2)
+
     def test_local_binding_assets_and_catalog(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         status, headers, data = self.request("GET", "/")
@@ -108,7 +156,7 @@ class TransportTests(unittest.TestCase):
         self.assertIn(b"Saltar al contenido", data)
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
-        for asset in ("/app.js", "/style.css"):
+        for asset in ("/app.js", "/chat.js", "/style.css"):
             status, _, data = self.request("GET", asset)
             self.assertEqual(status, 200)
             self.assertGreater(len(data), 100)

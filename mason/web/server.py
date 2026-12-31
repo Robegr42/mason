@@ -12,13 +12,15 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import all_operations
+from .conversations import Conversations
 from .jobs import JobManager
 from .worker import guarded_path, jsonable
 
 
 MAX_BODY_BYTES = 1_048_576
 _ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
-           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+           "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
            "/style.css": ("style.css", "text/css; charset=utf-8")}
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
         "img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -35,6 +37,7 @@ class LocalWebServer(ThreadingHTTPServer):
             raise ValueError("web root must be a local directory")
         self.csrf_token = secrets.token_urlsafe(32)
         self.jobs = JobManager(self.root)
+        self.chats = Conversations(self.root)
         self._stopping = threading.Event()
         super().__init__(("127.0.0.1", port), LocalHandler)
 
@@ -43,6 +46,7 @@ class LocalWebServer(ThreadingHTTPServer):
         return f"http://127.0.0.1:{self.server_port}"
 
     def server_close(self) -> None:
+        self.chats.shutdown()
         self.jobs.shutdown()
         self._stopping.set()
         super().server_close()
@@ -55,10 +59,14 @@ class LocalHandler(BaseHTTPRequestHandler):
         # URL arguments and model/source output may be private. No access logs.
         return
 
-    def _headers(self, content_type: str, length: int, status: int) -> None:
+    def _headers(self, content_type: str, length: int | None, status: int) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(length))
+        if length is None:
+            self.close_connection = True
+            self.send_header("Connection", "close")
+        else:
+            self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -137,6 +145,12 @@ class LocalHandler(BaseHTTPRequestHandler):
             return
         try:
             query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if path == "/api/chat/profiles":
+                from mason.chat_profiles import chat_profiles
+                self._json({"ok": True, "profiles": [
+                    dict(name=p.name, model=p.model, destination=p.base_url)
+                    for p in chat_profiles().values()]})
+                return
             if path == "/api/catalog":
                 self._json({"ok": True, "operations": all_operations()})
                 return
@@ -218,6 +232,23 @@ class LocalHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlsplit(self.path)
         try:
+            if parsed.path in ("/api/chat", "/api/chat/close"):
+                body = self._read_json()
+                if not isinstance(body, dict):
+                    raise ValueError("Expected conversation object")
+                if parsed.path.endswith("/close"):
+                    self.server.chats.close(body.get("session_id"))
+                    self._json({"ok": True})
+                    return
+                turn = self.server.chats.begin(body)
+                self._headers("application/x-ndjson", None, 200)
+
+                def send(event):
+                    self.wfile.write((json.dumps(event) + "\n").encode())
+                    self.wfile.flush()
+
+                self.server.chats.stream(turn, send)
+                return
             if parsed.path == "/api/jobs":
                 request = self._read_json()
                 self._json({"ok": True, "job": self.server.jobs.submit(request)}, 202)

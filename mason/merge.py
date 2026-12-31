@@ -5,8 +5,8 @@ from rich.console import Console
 console = Console()
 
 def merge(
-    base_model: str = typer.Option(..., help="Path or HuggingFace ID of the base model."),
-    lora_adapter: str = typer.Option(..., help="Path or HuggingFace ID of the LoRA adapter."),
+    base_model: str = typer.Option(..., help="Local path of the base model."),
+    lora_adapter: str = typer.Option(..., help="Local path of the LoRA adapter."),
     output_dir: str = typer.Option("./merged_model", help="Directory to save the merged model."),
     device: str = typer.Option("auto", help="Device to use for loading (e.g., 'cpu', 'cuda', 'auto').")
 ):
@@ -27,10 +27,10 @@ def merge(
             return_dict=True,
             dtype=torch.bfloat16,
             device_map=device,
-            trust_remote_code=True
+            trust_remote_code=False, local_files_only=True
         )
 
-        tokenizer = AutoTokenizer.from_pretrained(base_model, trust_remote_code=True)
+        tokenizer = AutoTokenizer.from_pretrained(base_model, trust_remote_code=False, local_files_only=True)
 
         console.print(f"[bold blue]Loading LoRA adapter:[/bold blue] {lora_adapter}")
 

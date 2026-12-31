@@ -52,3 +52,7 @@ mason constitution mvp-demo status /tmp/mason-demo/mvp.sqlite3
 7. Consulte `constitution ratification-preview <db> mvp-synthetic <draft_id> ratifier`, prepare con `constitution prepare-ratification <db> mvp-synthetic <draft_id> ratifier <evento> <motivo> <revision>`, y ratifique con `constitution ratify <db> mvp-synthetic <draft_id> ratifier <evento> <release_id> 1.0.0 <changelog> major <motivo> <revision> --activate`. La versión, clasificación, changelog y activación son decisiones explícitas. Exporte con `constitution export-release <db> mvp-synthetic <release_id> ratifier /tmp/mason-demo paquete`.
 
 La prueba `tests/constitution/test_mvp_workflow.py` ejecuta estas rutas de extracción y normalización reales y llega a una release tras decisiones humanas simuladas por el test, incluida la revisión de conflicto. `tests/constitution/test_constitution_mvp.py` sigue comprobando por separado corrección editorial y otros casos con revisiones sintéticas preparadas. No hay Task API, proveedor real, entrenamiento, evaluación conductual ni publicación pública en esta demostración.
+
+## Autoridad efectiva
+
+El rol `ratifier` de la demostración es un ejemplo configurable. La autorización efectiva depende de la acción `ratify` sobre `draft` en la política vigente y de los controles de preparación, validación y confirmación. La política puede conceder esa acción a un rol con otro nombre. La sesión conversacional carece de facultades para ratificar.
