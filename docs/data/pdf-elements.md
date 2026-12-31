@@ -1,0 +1,17 @@
+# CORPUS-19: elementos textuales recuperables
+
+## Activación y alcance
+
+`extraction.pdf.elements: true` requiere `extraction.pdf.layout: true` y está apagado por defecto. La clasificación se ejecuta sobre líneas alineadas de CORPUS-17 antes de que CORPUS-18 una párrafos. Si `pdf.structure` está activo, conserva tablas, notas, captions, ecuaciones y líneas inciertas como unidades separadas. La opción entra en el digest de configuración; `PDF_COVERAGE` usa esquema 1.6 y añade `elements` con conteos y abstenciones. Los perfiles anteriores conservan sus revisiones al dejarla apagada.
+
+La política `pdf-elements-2` solo acepta señales textuales explícitas. Una tabla necesita al menos dos líneas consecutivas con `|` literales, el mismo número de dos a dieciséis celdas no vacías, orden vertical sin solapamiento y comienzo horizontal repetido dentro de tres puntos. El carácter `|` es el límite textual; las cajas PDF estimadas no crean celdas. `table_row.source_text` conserva la línea original, `source_line_id` enlaza cada celda y la vista renderiza cada valor una vez. No se infieren cabeceras, celdas fusionadas, bordes ni tablas a partir de columnas de prosa.
+
+Una nota `[n] texto` necesita otra línea con `[n]`; un caption `Figure n:`, `Fig. n:` o `Table n:` necesita una referencia textual al mismo identificador. Se exige una referencia única con identificador completo. Una línea que podría quedar absorbida por una tabla no se usa como destino. El ancla permanece como bloque con ID estable. Una ecuación PDF se reconoce solo cuando toda una línea está delimitada por `$$`; se conserva su texto literal, sin análisis matemático. Los candidatos sin prueba quedan como texto protegido con localizador, ID, hash y motivo en `PDF_ELEMENTS`/`PDF_COVERAGE`, sin texto íntegro en reportes. Las páginas sin geometría alineada se abstienen. La cobertura estructural no cambia la cobertura de texto ni los permisos de entrenamiento.
+
+## Markup matemático local
+
+XHTML/HTML y EPUB vía XHTML reconocen `math`/`mrow` con una secuencia acotada de `mi`, `mn`, `mo` y `mtext`; ODT reconoce MathML directo en un párrafo exclusivamente matemático; DOCX reconoce `oMath`/`oMathPara` con `r`/`t` en un párrafo exclusivamente matemático. El bloque `equation` o la hoja inline `math` conserva la concatenación literal de tokens, el orden y cada token en atributos. No se afirma equivalencia semántica, precedencia, traducción a LaTeX ni recuperación gráfica. Fracciones, índices, matrices, marcado mixto no separable y objetos matemáticos ODF (`math:math`) permanecen sin interpretación y generan diagnóstico cuando el extractor puede identificarlos. Los lectores XML/ZIP existentes limitan bytes, nodos y profundidad; el lector de tokens añade límite de 128 tokens y 4096 caracteres. No hay red, OCR, visión ni nuevos motores.
+
+## Integridad y límites
+
+`verify_run` comprueba referencias a anclas, consumo único de líneas, filas y celdas contra el recibo textual en snapshots PDF con elementos. Verifica integridad estructural, no que la tabla, nota o fórmula tenga la semántica pretendida. La división de tabla admite solo separadores literales; PDFs con tabuladores, columnas gráficas, spans o cajas sin límites textuales se abstienen. Las fórmulas solo en imagen siguen la política de parcialidad PDF vigente. Para ampliar el perfil se necesitan fixtures autorizados y evidencia más fina que el ancho estimado de `pdf-layout-1`.

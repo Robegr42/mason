@@ -14,6 +14,7 @@ TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
 STYLE = "{urn:oasis:names:tc:opendocument:xmlns:style:1.0}"
 DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
 MATH = "{urn:oasis:names:tc:opendocument:xmlns:math:1.0}"
+MATHML = "{http://www.w3.org/1998/Math/MathML}"
 
 ODT_MIMETYPE = b"application/vnd.oasis.opendocument.text"
 UNSUPPORTED_LOCAL = {
@@ -174,7 +175,7 @@ class _OdtBuilder:
             if node.tag in (DRAW + "frame", DRAW + "g", DRAW + "rect",
                             DRAW + "line", DRAW + "custom-shape",
                             DRAW + "object", DRAW + "object-ole",
-                            DRAW + "image", MATH + "math",
+                            DRAW + "image", MATH + "math", MATHML + "math",
                             OFFICE + "annotation", OFFICE + "annotation-end"):
                 self._unsupported(node)
                 return
@@ -236,6 +237,19 @@ class _OdtBuilder:
             local = _local(child.tag)
             locator = f"{prefix}/{local}[{index}]"
             if child.tag in (TEXT + "p", TEXT + "h"):
+                math_nodes = [node for node in child if node.tag == MATHML + "math"]
+                if (child.tag == TEXT + "p" and len(math_nodes) == 1
+                        and len(child) == 1 and not (child.text or "").strip()
+                        and not (math_nodes[0].tail or "").strip()):
+                    from .math_markup import mathml_tokens
+                    parsed = mathml_tokens(math_nodes[0])
+                    if parsed is not None:
+                        value, tokens = parsed
+                        blocks.append(self.block(
+                            "equation", self._text(value), locator,
+                            attrs={"representation": "mathml_tokens_1",
+                                   "tokens": tokens}))
+                        continue
                 text = self.inline(child, locator).strip()
                 if not text:
                     self.diagnostics.append(Diagnostic(

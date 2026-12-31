@@ -407,6 +407,41 @@ def _check_artifact(run_dir: Path, ref: dict, field: str) -> Path:
     return path
 
 
+def _verify_selection(entries, refs, storage_root, project_id):
+    """Rebuild the run-local exact index, allowing historical runs without one."""
+    from mason.data.selection import content_key
+    from mason.data.sources import SnapshotStore
+
+    store = SnapshotStore(storage_root, project_id=project_id)
+    selected = {}
+    duplicates = []
+    for row in entries:
+        receipts = [d for d in row["diagnostics"]
+                    if d["code"] in {"CONTENT_IDENTITY", "DUPLICATE_CONTENT"}]
+        if not receipts:
+            continue
+        path = row["path"]
+        if len(receipts) != 1 or path not in refs:
+            fail("INVALID_MANIFEST", "Invalid content receipt")
+        details = receipts[0]["details"]
+        key = content_key(store.read(refs[path]))
+        if details.get("policy") != "plain-nfc-1" or details.get("content_sha256") != key:
+            fail("INVALID_MANIFEST", "Content identity differs from snapshot")
+        if receipts[0]["code"] == "CONTENT_IDENTITY":
+            if row["status"] != "accepted" or key in selected:
+                fail("INVALID_MANIFEST", "Invalid content representative")
+            selected[key] = path
+        else:
+            if row["reason_code"] != "DUPLICATE_CONTENT":
+                fail("INVALID_MANIFEST", "Invalid duplicate decision")
+            duplicates.append((key, details.get("representative")))
+    if selected or duplicates:
+        if len(selected) != sum(row["status"] == "accepted" for row in entries):
+            fail("INVALID_MANIFEST", "Missing selection receipt")
+        if any(key not in selected or selected[key] != path for key, path in duplicates):
+            fail("INVALID_MANIFEST", "Duplicate references another content group")
+
+
 def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
     """Verifica informe, manifiestos, snapshots, reportes y shards de un run."""
     base = Path(run_dir).resolve()
@@ -470,6 +505,54 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
         actual = tuple(entry[name] for name in SNAPSHOT_FIELDS)
         if actual != expected:
             fail("INVALID_MANIFEST", "report entry differs from document_ir snapshot")
+    _verify_selection(entries, manifest_by_path, storage_root, report.project_id)
+    profile_paths = [entry for entry in entries
+                     if entry["path"] in manifest_by_path and any(
+                         diag.get("code", "").startswith("QUALITY_") and
+                         "policy" in diag.get("details", {}).get("quality", {}).get(
+                             "extraction_quality", {})
+                         for diag in entry["diagnostics"])]
+    if profile_paths:
+        from mason.data.quality.metrics import measure_units
+        from mason.data.quality.profiles import POLICY_VERSION
+        from mason.data.quality.service import QualityReport
+        from mason.data.sources import SnapshotStore
+        profile_store = SnapshotStore(storage_root,
+                                      project_id=doc_manifest.project_id)
+        for entry in profile_paths:
+            quality_diags = [diag for diag in entry["diagnostics"]
+                             if diag.get("code", "").startswith("QUALITY_")]
+            if len(quality_diags) != 1:
+                fail("INVALID_MANIFEST", "profile run must have one quality report")
+            diagnostic = quality_diags[0]
+            value = diagnostic["details"]["quality"]
+            quality = QualityReport.from_dict(value)
+            extraction = value["extraction_quality"]
+            if (quality.diagnostic_code != diagnostic["code"] or
+                    extraction["policy"]["version"] != POLICY_VERSION or
+                    extraction["policy"]["profile"] != quality.profile):
+                fail("INVALID_MANIFEST", "quality policy identity differs")
+            document = profile_store.read(manifest_by_path[entry["path"]])
+            units = measure_units(document)
+            if extraction["units"] != units:
+                fail("INVALID_MANIFEST", "quality units differ from snapshot")
+            language = extraction["language"]
+            ids = {leaf.block_id for leaf in document.leaves()}
+            if (language["coverage"]["total_blocks"] != len(ids) or
+                    any(block["block_id"] not in ids
+                        for block in language["blocks"])):
+                fail("INVALID_MANIFEST", "language evidence differs from snapshot")
+    element_paths = [entry["path"] for entry in entries
+                     if entry["path"] in manifest_by_path and
+                     any(diag.get("code") == "PDF_ELEMENTS"
+                         for diag in entry["diagnostics"])]
+    if element_paths:
+        from mason.data.extractors.pdf_elements import validate_document_elements
+        from mason.data.sources import SnapshotStore
+        element_store = SnapshotStore(storage_root,
+                                      project_id=doc_manifest.project_id)
+        for path in element_paths:
+            validate_document_elements(element_store.read(manifest_by_path[path]))
     repair_paths = [entry["path"] for entry in entries
                     if any(diag.get("code") == "PDF_STRUCTURAL_REPAIR"
                            for diag in entry["diagnostics"])

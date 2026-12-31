@@ -19,6 +19,9 @@ from mason.contracts.validation import (
     require_optional_hash,
     require_token,
 )
+from mason.data.privacy import PrivacyPolicy
+from mason.data.quality.profiles import (LanguagePolicy, QualityPolicy,
+                                         TechnicalThreshold)
 
 CONFIG_SCHEMA_VERSION = "1.1"
 MAX_CONFIG_BYTES = 1024 * 1024
@@ -330,6 +333,9 @@ class PdfExtractionConfig:
     character_diagnostics: bool = False
     character_recovery: bool = False
     repair: bool = False
+    layout: bool = False
+    structure: bool = False
+    elements: bool = False
 
     def __post_init__(self) -> None:
         if (type(self.fallback_backends) is not tuple
@@ -340,12 +346,21 @@ class PdfExtractionConfig:
                 or type(self.character_diagnostics) is not bool
                 or type(self.character_recovery) is not bool
                 or type(self.repair) is not bool
+                or type(self.layout) is not bool
+                or type(self.structure) is not bool
+                or type(self.elements) is not bool
                 or (self.compare_pages and not self.fallback_backends)):
             _error("CONFIG_INVALID", "invalid PDF fallback settings", "pdf")
         if self.character_recovery and not self.character_diagnostics:
             _error("CONFIG_INVALID",
                    "pdf character_recovery requires character_diagnostics",
                    "pdf.character_recovery")
+        if self.structure and not self.layout:
+            _error("CONFIG_INVALID", "pdf structure requires layout",
+                   "pdf.structure")
+        if self.elements and not self.layout:
+            _error("CONFIG_INVALID", "pdf elements requires layout",
+                   "pdf.elements")
         if type(self.max_fallback_pages) is not int or self.max_fallback_pages < 1:
             _error("CONFIG_INVALID", "max_fallback_pages must be positive",
                    "pdf.max_fallback_pages")
@@ -466,6 +481,9 @@ class PipelineConfig:
     permissions: PermissionsPolicy
     views: ViewsConfig
     output_root: Path
+    quality: QualityPolicy | None = None
+    privacy: PrivacyPolicy | None = None
+    checkpoints: bool = False
 
     def _relative(self, path: Path) -> str:
         return path.relative_to(self.authorized_root).as_posix()
@@ -553,7 +571,13 @@ class PipelineConfig:
                 extraction["pdf"]["character_recovery"] = True
             if pp.repair:
                 extraction["pdf"]["repair"] = True
-        return {
+            if pp.layout:
+                extraction["pdf"]["layout"] = True
+            if pp.structure:
+                extraction["pdf"]["structure"] = True
+            if pp.elements:
+                extraction["pdf"]["elements"] = True
+        result = {
             "schema_version": self.schema_version,
             "project": {
                 "id": self.project.id,
@@ -599,6 +623,14 @@ class PipelineConfig:
                 "output_root": self._relative(self.output_root),
             },
         }
+        if self.checkpoints:
+            result["data_curation"]["checkpoints"] = True
+        if self.privacy is not None:
+            result["data_curation"]["privacy"] = self.privacy.effective_dict()
+        if self.quality is not None:
+            result["data_curation"]["quality"] = self.quality.effective_dict(
+                self._relative)
+        return result
 
     @property
     def effective_sha256(self) -> str:
@@ -829,7 +861,8 @@ def _parse_extraction(value: object) -> ExtractionConfig:
         _fields(pdf_data, {"max_pages", "max_stream_bytes", "max_output_chars",
                            "fallback_backends", "compare_pages",
                            "max_fallback_pages", "character_diagnostics",
-                           "character_recovery", "repair"},
+                           "character_recovery", "repair", "layout",
+                           "structure", "elements"},
                 "data_curation.extraction.pdf")
         defaults = PdfExtractionConfig()
         fallback_value = pdf_data.get("fallback_backends", [])
@@ -855,6 +888,9 @@ def _parse_extraction(value: object) -> ExtractionConfig:
             character_diagnostics=pdf_data.get("character_diagnostics", False),
             character_recovery=pdf_data.get("character_recovery", False),
             repair=pdf_data.get("repair", False),
+            layout=pdf_data.get("layout", False),
+            structure=pdf_data.get("structure", False),
+            elements=pdf_data.get("elements", False),
         )
     return ExtractionConfig(regional, max_bytes, repair, expected, partial,
                             formats, markdown, html, records, xml, pdf)
@@ -907,6 +943,40 @@ def _parse_views(value: object) -> ViewsConfig:
     return ViewsConfig(True, tc_enabled, output)
 
 
+def _parse_quality(value: object, base: Path, root: Path) -> QualityPolicy:
+    data = _mapping(value, "data_curation.quality")
+    _fields(data, {"profile", "thresholds", "language"}, "data_curation.quality")
+    profile = _str(data.get("profile", "general"), "quality.profile")
+    raw_thresholds = data.get("thresholds", [])
+    if type(raw_thresholds) is not list or len(raw_thresholds) > 32:
+        _error("CONFIG_INVALID", "quality thresholds must be a bounded list",
+               "quality.thresholds")
+    thresholds = []
+    for index, item in enumerate(raw_thresholds):
+        row = _mapping(item, f"quality.thresholds[{index}]")
+        _fields(row, {"metric", "action", "at_least"},
+                f"quality.thresholds[{index}]",
+                {"metric", "action", "at_least"})
+        thresholds.append(TechnicalThreshold(
+            _str(row["metric"], "quality.threshold.metric"),
+            _str(row["action"], "quality.threshold.action"),
+            row["at_least"]))
+    language_data = _mapping(data.get("language", {}), "quality.language")
+    _fields(language_data, {"backend", "model_path", "model_sha256",
+                            "model_version", "license_id"}, "quality.language")
+    backend = _str(language_data.get("backend", "disabled"),
+                   "quality.language.backend")
+    model_path = (_resolve_path(language_data["model_path"],
+                                "quality.language.model_path", base, root)
+                  if "model_path" in language_data else None)
+    language = LanguagePolicy(
+        backend=backend, model_path=model_path,
+        model_sha256=language_data.get("model_sha256"),
+        model_version=language_data.get("model_version"),
+        license_id=language_data.get("license_id"))
+    return QualityPolicy(profile, tuple(thresholds), language)
+
+
 def _load_config_data(data: object, *, base_dir: str | Path = ".",
                       authorized_root: str | Path | None = None) -> PipelineConfig:
     """Valida un mapeo Python/YAML y resuelve rutas bajo la raíz autorizada."""
@@ -943,12 +1013,25 @@ def _load_config_data(data: object, *, base_dir: str | Path = ".",
     exclude = (_patterns(ks["exclude"], "knowledge_source.exclude", allow_empty=True)
                if "exclude" in ks else ())
     dc = _mapping(data["data_curation"], "data_curation")
-    _fields(dc, {"ingestion", "extraction", "permissions", "views", "output_root"},
+    _fields(dc, {"ingestion", "extraction", "permissions", "views", "output_root",
+                 "quality", "privacy", "checkpoints"},
             "data_curation", {"views"})
     ingestion = _parse_ingestion(dc.get("ingestion", {}))
     extraction = _parse_extraction(dc.get("extraction", {}))
     permissions = _parse_permissions(dc.get("permissions", {}))
     views = _parse_views(dc["views"])
+    privacy = None
+    if "privacy" in dc:
+        policy = _mapping(dc["privacy"], "data_curation.privacy")
+        _fields(policy, {"exclude_emails", "exclude_secrets", "allowed_licenses"},
+                "data_curation.privacy")
+        licenses = policy.get("allowed_licenses", [])
+        if type(licenses) is not list or ("allowed_licenses" in policy and not licenses):
+            _error("CONFIG_INVALID", "allowed_licenses requires a nonempty list")
+        privacy = PrivacyPolicy(policy.get("exclude_emails", True),
+                                policy.get("exclude_secrets", True), tuple(licenses))
+    quality = (_parse_quality(dc["quality"], base, root)
+               if "quality" in dc else None)
     if "output_root" in dc:
         output_root = _resolve_path(dc["output_root"], "data_curation.output_root", base, root)
     else:
@@ -965,6 +1048,9 @@ def _load_config_data(data: object, *, base_dir: str | Path = ".",
         permissions=permissions,
         views=views,
         output_root=output_root,
+        quality=quality,
+        privacy=privacy,
+        checkpoints=_bool(dc.get("checkpoints", False), "checkpoints"),
     )
 
 

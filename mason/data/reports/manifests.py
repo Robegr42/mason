@@ -14,6 +14,7 @@ from mason.data.reports.io import (fail, read_json_object, require_artifact_ref,
                                    require_counts, require_mapping,
                                    require_pipeline_identity, require_project_run,
                                    require_rel_path, write_json_atomic)
+from mason.data.selection import Partitions, content_key
 from mason.data.sources import SnapshotRef, SnapshotStore
 
 MANIFEST_SCHEMA_VERSION = "1.0"
@@ -510,6 +511,7 @@ def verify_training_corpus_manifest(path: str | Path, storage_root: str | Path) 
     total_text_bytes = 0
     seen_ids: set[str] = set()
     seen_revisions: set[str] = set()
+    partitions = Partitions()
     for shard in manifest.shards:
         shard_path = _contained(manifest_dir, manifest_dir, shard.path, "shards.path")
         if not shard_path.is_file():
@@ -530,6 +532,9 @@ def verify_training_corpus_manifest(path: str | Path, storage_root: str | Path) 
                 revision_id = record["source_refs"][0]["revision_id"]
                 if record_id in seen_ids or revision_id in seen_revisions:
                     fail("INVALID_RECORD", "duplicate record id or revision in corpus")
+                partitions.check(record["split"], group=record["split_group_id"],
+                                 binary=record["source_refs"][0]["source_sha256"],
+                                 content=content_key(documents[revision_id]))
                 seen_ids.add(record_id)
                 seen_revisions.add(revision_id)
                 shard_records += 1

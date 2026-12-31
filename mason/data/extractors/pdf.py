@@ -402,6 +402,9 @@ class PdfExtractor:
     max_fallback_pages: int = 25
     character_diagnostics: bool = False
     character_recovery: bool = False
+    layout: bool = False
+    structure: bool = False
+    elements: bool = False
     name = "pdf"
     version = "1.0"
     formats = ("pdf",)
@@ -414,11 +417,18 @@ class PdfExtractor:
                 or type(self.compare_pages) is not bool
                 or type(self.character_diagnostics) is not bool
                 or type(self.character_recovery) is not bool
+                or type(self.layout) is not bool
+                or type(self.structure) is not bool
+                or type(self.elements) is not bool
                 or (self.compare_pages and not self.fallback_backends)):
             raise ValueError("invalid PDF fallback configuration")
         if self.character_recovery and not self.character_diagnostics:
             raise ValueError(
                 "character_recovery requires character_diagnostics")
+        if self.structure and not self.layout:
+            raise ValueError("structure requires layout")
+        if self.elements and not self.layout:
+            raise ValueError("elements requires layout")
         for name in ("max_bytes", "max_pages", "max_stream_bytes",
                      "max_output_chars", "max_fallback_pages"):
             value = getattr(self, name)
@@ -479,6 +489,16 @@ class PdfExtractor:
                 "dependencies": {"fonttools": None},
                 "limits": pdf_recovery.limits(),
             }
+        if self.layout:
+            from .pdf_layout import MAX_EVENTS, POLICY_VERSION
+            config["layout"] = {"policy_version": POLICY_VERSION,
+                                "max_events": MAX_EVENTS}
+        if self.structure:
+            from mason.data.normalization.pdf_structure import POLICY_VERSION
+            config["structure"] = {"policy_version": POLICY_VERSION}
+        if self.elements:
+            from .pdf_elements import POLICY_VERSION
+            config["elements"] = {"policy_version": POLICY_VERSION}
         if repair_context is not None:
             config["source_repair"] = {
                 "policy_version": repair_context["receipt"]["policy_version"],
@@ -605,6 +625,7 @@ class PdfExtractor:
         recovery_module = None
         recovery_resolver = None
         recovery_page_records: list[dict[str, object]] = []
+        layout_page_records: list[dict[str, object]] = []
         if self.character_diagnostics:
             from .pdf_characters import CharacterInspector
             inspector = CharacterInspector(
@@ -824,6 +845,25 @@ class PdfExtractor:
                 character_uncertain_pages += 1
                 stripped = ""
             if usable:
+                layout_result = None
+                if self.layout:
+                    from .pdf_layout import build_layout
+                    if (selected_engine == PDF_ENGINE and recovered_meta is None
+                            and page is not None):
+                        layout_result = build_layout(
+                            page, stripped, max_chars=self.max_output_chars)
+                    else:
+                        from .pdf_layout import LayoutResult
+                        layout_result = LayoutResult(
+                            "abstained", "selected_text_has_no_aligned_geometry")
+                    layout_page_records.append({"page": page_number,
+                                                **layout_result.summary()})
+                    page_diagnostics.append(Diagnostic(
+                        "PDF_LAYOUT", "PDF geometric ordering evaluated",
+                        Severity.INFO if layout_result.status == "ordered"
+                        else Severity.WARNING, "extract", locator=locator,
+                        details={"page": page_number,
+                                 **layout_result.summary()}))
                 if total_chars + len(stripped) > self.max_output_chars:
                     return fail(
                         "RESOURCE_LIMIT",
@@ -834,11 +874,46 @@ class PdfExtractor:
                 total_chars += len(stripped)
                 counts["text"] += 1
                 texts[page_number] = stripped
-                blocks.append(_page_block(
-                    record, locator, page_number, stripped, selected_version,
-                    rotation, selected_engine, recovered_meta,
-                    source_repair_lineage,
-                ))
+                if layout_result is not None and layout_result.status == "ordered":
+                    from .pdf_layout import BBOX_SPACE
+                    children = []
+                    for line_index, line in enumerate(layout_result.lines, 1):
+                        line_locator = f"{locator}:line[{line_index}]"
+                        provenance = _page_provenance(
+                            record, line_locator, page_number, selected_version,
+                            rotation, selected_engine, recovered_meta,
+                            source_repair_lineage)
+                        children.append(Block(
+                            stable_block_id(record.document_id, line_locator),
+                            "pdf_line", line.text,
+                            (Provenance(
+                                provenance.source_id,
+                                provenance.source_revision,
+                                provenance.locator,
+                                page=page_number, bbox=line.bbox,
+                                bbox_space=BBOX_SPACE, extractor="pdf",
+                                extractor_version="1.0",
+                                attributes=provenance.attributes),),
+                            page=page_number, locator=line_locator,
+                            attributes={"column": line.column,
+                                        "source_indexes": list(line.source_indexes)}))
+                    blocks.append(Block(
+                        stable_block_id(record.document_id, locator),
+                        PDF_PAGE_KIND, None,
+                        (_page_provenance(
+                            record, locator, page_number, selected_version,
+                            rotation, selected_engine, recovered_meta,
+                            source_repair_lineage),),
+                        tuple(children), page=page_number, locator=locator,
+                        attributes={"layout_policy": "pdf-layout-1",
+                                    "page_width": float(page.cropbox.width),
+                                    "page_height": float(page.cropbox.height)}))
+                else:
+                    blocks.append(_page_block(
+                        record, locator, page_number, stripped, selected_version,
+                        rotation, selected_engine, recovered_meta,
+                        source_repair_lineage,
+                    ))
                 page_record: dict[str, object] = {
                     "page": page_number, "status": "text",
                     "characters": len(stripped), "has_images": None,
@@ -855,6 +930,8 @@ class PdfExtractor:
                         "evidence_sha256":
                             recovered_meta["evidence_sha256"],
                     }
+                if layout_result is not None:
+                    page_record["layout"] = layout_result.summary()
                 pages.append(page_record)
                 continue
 
@@ -948,6 +1025,16 @@ class PdfExtractor:
                 "rotation": rotation, "reason": reason,
             })
 
+        element_result = None
+        if self.elements:
+            from .pdf_elements import classify_pages
+            element_result = classify_pages(tuple(blocks), record.document_id)
+            blocks = list(element_result.blocks)
+        structure_result = None
+        if self.structure:
+            from mason.data.normalization.pdf_structure import structure_pages
+            structure_result = structure_pages(tuple(blocks), record.document_id)
+            blocks = list(structure_result.blocks)
         material_missing = (counts["image_only"] + counts["vector_only"]
                             + counts["uncertain"] + counts["failed"])
         character_report = inspector.report() if inspector is not None else None
@@ -956,7 +1043,10 @@ class PdfExtractor:
             recovery_report = recovery_module.build_recovery_report(
                 recovery_page_records)
         coverage = {
-            "schema_version": ("1.3" if self.character_recovery else
+            "schema_version": ("1.6" if self.elements else
+                               "1.5" if self.structure else
+                               "1.4" if self.layout else
+                               "1.3" if self.character_recovery else
                                "1.2" if self.character_diagnostics else
                                "1.1" if self.fallback_backends
                                else PDF_COVERAGE_SCHEMA_VERSION),
@@ -980,6 +1070,19 @@ class PdfExtractor:
             coverage["fallback"] = {
                 "policy": "pdf-fallback-1", "attempted_pages": fallback_reports,
             }
+        if self.layout:
+            coverage["layout"] = {
+                "policy_version": "pdf-layout-1",
+                "pages_ordered": sum(item["status"] == "ordered"
+                                     for item in layout_page_records),
+                "pages_abstained": sum(item["status"] == "abstained"
+                                       for item in layout_page_records),
+                "pages": layout_page_records,
+            }
+        if structure_result is not None:
+            coverage["structure"] = structure_result.summary()
+        if element_result is not None:
+            coverage["elements"] = element_result.summary()
         character_diagnostics: list[Diagnostic] = []
         if character_report is not None:
             summary = character_report["summary"]
@@ -1089,6 +1192,22 @@ class PdfExtractor:
             diagnostics_list.append(repair_diag)
         diagnostics_list.extend(character_diagnostics)
         diagnostics_list.extend(page_diagnostics)
+        if structure_result is not None:
+            diagnostics_list.append(Diagnostic(
+                "PDF_STRUCTURE", "PDF paragraph and layer decisions recorded",
+                Severity.WARNING if structure_result.pages_abstained else Severity.INFO,
+                "extract", details={"structure": structure_result.summary()}))
+        if element_result is not None:
+            diagnostics_list.append(Diagnostic(
+                "PDF_ELEMENTS", "PDF text elements classified",
+                Severity.WARNING if element_result.uncertain else Severity.INFO,
+                "extract", details={"elements": element_result.summary()}))
+            if element_result.uncertain:
+                diagnostics_list.append(Diagnostic(
+                    "PDF_ELEMENT_UNCERTAIN",
+                    "PDF element candidates retained as source text",
+                    Severity.WARNING, "extract",
+                    details={"count": len(element_result.uncertain)}))
         if partial:
             diagnostics_list.append(Diagnostic(
                 "PDF_PARTIAL_EXTRACTION",

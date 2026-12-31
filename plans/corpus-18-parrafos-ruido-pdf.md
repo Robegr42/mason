@@ -1,6 +1,6 @@
 # CORPUS-18 — Párrafos y ruido de capa PDF
 
-**Estado:** plan propuesto; no implementado. **Dependencia:** contrato geométrico verificable de CORPUS-17. **Fuentes:** `CORPUS_PIPELINE_SPEC.md` §6.4 y lote 18; `docs/data/normalization-quality.md`; planes CORPUS-15 a 17.
+**Estado:** implementado en el checkout; pendiente de revisión y publicación. **Dependencia:** contrato geométrico verificable de CORPUS-17. **Fuentes:** `CORPUS_PIPELINE_SPEC.md` §6.4 y lote 18; `docs/data/normalization-quality.md`; planes CORPUS-15 a 17.
 
 ## Objetivo y contrato actual
 

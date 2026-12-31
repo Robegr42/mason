@@ -33,6 +33,7 @@ from mason.data.extractors.pdf_repair import (DerivedSource, repair_diagnostic_d
 from mason.data.ingestion import InventoryEntry, InventoryRequest, dispatch, inventory
 from mason.data.normalization import normalize_document
 from mason.data.quality import evaluate_quality
+from . import checkpoints
 from mason.data.registry import ExtractorRegistry
 from mason.data.reports import (DIAGNOSTICS_REPORT_REL, DOCUMENTS_REPORT_REL,
                                 DOCUMENT_IR_MANIFEST_REL, RUN_REPORT_REL,
@@ -52,6 +53,7 @@ from mason.data.reports.manifests import (DOCUMENT_PIPELINE_NAME,
 from mason.data.reports.run_report import (MULTIFORMAT_REPORT_SCHEMA_VERSION,
                                            REPORT_SCHEMA_VERSION,
                                            diagnostic_rows)
+from mason.data.selection import Partitions, content_key
 from mason.data.sources import SnapshotRef, SnapshotStore
 
 _TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
@@ -177,8 +179,8 @@ def _validate_inputs(config: PipelineConfig, run_id: str,
     return checked_sources, checked_splits
 
 
-def _source_format(entry: InventoryEntry) -> str:
-    suffix = PurePosixPath(entry.path).suffix.lower().lstrip(".")
+def _source_format(path: str, fmt: str | None) -> str:
+    suffix = PurePosixPath(path).suffix.lower().lstrip(".")
     if suffix in {"md", "markdown"}:
         return "markdown"
     if suffix in {"html", "htm"}:
@@ -187,7 +189,7 @@ def _source_format(entry: InventoryEntry) -> str:
         return "xhtml"
     if suffix and _TOKEN_PATTERN.fullmatch(suffix):
         return suffix
-    return entry.format or "text"
+    return fmt or "text"
 
 
 def _requested_format(entry: InventoryEntry) -> str:
@@ -309,6 +311,35 @@ def _report_entry(path: str, status: str, reason_code: str | None,
     return data
 
 
+def _representatives(entries, sources, splits, config, partitions):
+    """Choose among binary copies only after considering source eligibility."""
+    candidates = {}
+    for entry in entries:
+        if entry.state not in {"admissible", "alias"}:
+            continue
+        record = sources.get(entry.path)
+        assignment = splits.get(entry.path, SplitAssignment())
+        valid = (record is not None and record.project_id == config.project.id
+                 and record.source_sha256 == entry.sha256
+                 and record.status is SourceStatus.ACCEPTED and record.document_id
+                 and _requested_format(entry) in config.extraction.formats)
+        if valid:
+            partitions.check(assignment.split, group=assignment.split_group_id,
+                             binary=entry.sha256)
+        valid = valid and (config.privacy is None or config.privacy.permits_license(record.license))
+        allowed = valid and _permission_allows_training(record)
+        rank = (not valid, config.views.training_corpus_enabled and not allowed,
+                assignment.split is None, entry.path)
+        if entry.sha256 not in candidates or rank < candidates[entry.sha256]:
+            candidates[entry.sha256] = rank
+    for entry in entries:
+        if entry.state in {"admissible", "alias"}:
+            path = candidates[entry.sha256][-1]
+            entry = replace(entry, representative=path,
+                            state="admissible" if entry.path == path else "alias")
+        yield entry
+
+
 def _process_entry(
     entry: InventoryEntry,
     *,
@@ -318,7 +349,6 @@ def _process_entry(
     splits: dict[str, SplitAssignment],
     registry: ExtractorRegistry,
     store: SnapshotStore,
-    exporter: JsonlExporter | None,
     seen_document_ids: set[str],
 ) -> tuple[dict, SnapshotRef | None]:
     if entry.state == "omitted":
@@ -372,6 +402,10 @@ def _process_entry(
                      {"status": record.status.value})
         return _report_entry(entry.path, "rejected", code, entry.state,
                              entry.format, list(entry.diagnostics) + [diag]), None
+    if config.privacy and not config.privacy.permits_license(record.license):
+        diag = _diag("LICENSE_NOT_ALLOWED", "Missing or unapproved source license")
+        return _report_entry(entry.path, "rejected", diag.code, entry.state,
+                             entry.format, [diag]), None
     requested_format = _requested_format(entry)
     expected_inventory_format = (
         "zip" if requested_format in {"epub", "docx", "odt"}
@@ -461,8 +495,13 @@ def _process_entry(
              "receipt_sha256": outcome.receipt_sha256},
         )
 
+    checkpoint = (checkpoints.checkpoint_path(store, config, record, entry)
+                  if config.checkpoints else None)
+    cached = checkpoints.restore(checkpoint, store, record)
     try:
-        if requested_format in {"markdown", "html", "xhtml", "epub", "docx",
+        if cached is not None:
+            extraction = cached
+        elif requested_format in {"markdown", "html", "xhtml", "epub", "docx",
                                 "odt", "pdf", "fb2", "xml", "json", "jsonl",
                                 "csv", "tsv"}:
             extraction = dispatch(entry, registry, requested_format,
@@ -506,10 +545,21 @@ def _process_entry(
                              entry.format, diagnostics), None
     normalized = normalize_document(extracted_document)
     document = normalized.document
+    if any(diag.code == "PDF_ELEMENTS" for diag in document.diagnostics):
+        from mason.data.extractors.pdf_elements import validate_document_elements
+        try:
+            validate_document_elements(document)
+        except ContractError:
+            diag = _diag("INVALID_PDF_ELEMENTS", "Invalid PDF element links",
+                         Severity.ERROR, "extraction")
+            return _report_entry(entry.path, "rejected", diag.code, entry.state,
+                                 entry.format, diagnostics + [diag]), None
     quality_report = evaluate_quality(
         document,
         normalization_report=normalized.report,
         require_content_quality=False,
+        policy=config.quality,
+        source_language=record.language if config.quality is not None else None,
     )
     quality_diagnostic = quality_report.diagnostic()
     diagnostics.append(quality_diagnostic)
@@ -533,6 +583,16 @@ def _process_entry(
             diagnostics.append(diag)
             return _report_entry(entry.path, "rejected", code, entry.state,
                                  entry.format, diagnostics), None
+    if config.privacy:
+        # Check both saved revisions and the selected rendering before any write.
+        texts = (leaf.text or "" for doc in (extracted_document, document)
+                 for leaf in doc.leaves())
+        code = config.privacy.check(text) or next(
+            (hit for value in texts if (hit := config.privacy.check(value))), None)
+        if code:
+            diag = _diag(code, "Document excluded by local privacy policy")
+            return _report_entry(entry.path, "rejected", code, entry.state,
+                                 entry.format, [diag]), None
     document_id = document.revision.document_id
     if document_id in seen_document_ids:
         diag = _diag("DUPLICATE_DOCUMENT_ID",
@@ -545,9 +605,10 @@ def _process_entry(
         return _report_entry(entry.path, "rejected", quality_diagnostic.code,
                              entry.state, entry.format, diagnostics), None
     try:
-        if normalized.report.changed:
-            store.write(extracted_document)
+        original = store.write(extracted_document) if normalized.report.changed else None
         snapshot = store.write(document)
+        if cached is None:
+            checkpoints.save(checkpoint, original or snapshot, extraction.diagnostics)
     except ContractError as exc:
         code = exc.code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", exc.code) else "SNAPSHOT_WRITE_FAILED"
         diag = _diag(code, exc.message, Severity.ERROR, "snapshot")
@@ -581,39 +642,92 @@ def _process_entry(
                              entry.format, diagnostics, snapshot), snapshot
 
     assignment = splits.get(entry.path, SplitAssignment())
-    output = config.views.training_output
-    metadata = None
-    if output.include_metadata:
-        metadata = {"source_format": _source_format(entry), "status": "accepted"}
-        if record.language is not None:
-            metadata["language"] = record.language
-    try:
-        record_kwargs = {
-            "document_id": document_id,
-            "text": text,
-            "source_refs": [source_ref_from_snapshot(snapshot)],
-            "split": assignment.split,
-            "split_group_id": assignment.split_group_id,
-            "metadata": metadata,
-        }
-        if not mode.legacy_txt:
-            record_kwargs.update({
-                "text_format": mode.text_format,
-                "schema_version": mode.record_schema,
-                "text_view": view.record_ref(),
-            })
-        text_record = build_text_record(**record_kwargs)
-        assert exporter is not None
-        exporter.write_record(text_record)
-    except ContractError as exc:
-        code = exc.code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", exc.code) else "INVALID_RECORD"
-        diag = _diag(code, exc.message, Severity.ERROR, "export")
-        diagnostics.append(diag)
-        return _report_entry(entry.path, "not_assigned", code, entry.state,
-                             entry.format, diagnostics, snapshot), snapshot
     return _report_entry(entry.path, "accepted", None, entry.state, entry.format,
                          diagnostics, snapshot, split=assignment.split,
                          split_group_id=assignment.split_group_id), snapshot
+
+
+def _publish(report_entries, manifest_entries, store, exporter, mode, config,
+             sources, splits, partitions):
+    """Preflight the full inventory, then stream selected snapshots in path order."""
+    snapshots = {item.path: item.snapshot for item in manifest_entries}
+    keys = {}
+    representatives = {}
+    for row in report_entries:
+        path = row["path"]
+        if path not in snapshots:
+            continue
+        key = content_key(store.read(snapshots[path]))
+        assignment = splits.get(path, SplitAssignment())
+        partitions.check(assignment.split, group=assignment.split_group_id,
+                         binary=snapshots[path].source_sha256, content=key)
+        if row["status"] == "accepted":
+            keys[path] = key
+            rank = (assignment.split is None, path)
+            if key not in representatives or rank < representatives[key]:
+                representatives[key] = rank
+
+    # Keep the report in path order. A size-limited representative may fail,
+    # so try the other eligible candidates before recording duplicate links.
+    chosen = {}
+    candidates = [row for row in report_entries if row["path"] in keys]
+    candidates.sort(key=lambda row: (representatives[keys[row["path"]]][-1],
+                                     row["split"] is None, row["path"]))
+    for row in candidates:
+        path = row["path"]
+        key = keys[path]
+        representative = chosen.get(key)
+        if representative is not None:
+            diag = _diag("DUPLICATE_CONTENT", "Duplicate normalized text",
+                         Severity.INFO, "selection",
+                         {"representative": representative, "content_sha256": key,
+                          "policy": "plain-nfc-1"})
+        else:
+            try:
+                snapshot = snapshots[path]
+                _write_candidate(store.read(snapshot), snapshot, sources[path],
+                                 row, exporter, mode, config)
+                chosen[key] = path
+                row["diagnostics"].append(_diag(
+                    "CONTENT_IDENTITY", "Selected normalized text", Severity.INFO,
+                    "selection", {"policy": "plain-nfc-1", "content_sha256": key}
+                ).to_dict())
+                continue
+            except ContractError as exc:
+                code = exc.code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", exc.code) else "INVALID_RECORD"
+                diag = _diag(code, exc.message, Severity.ERROR, "export")
+        row.update(status="not_assigned", reason_code=diag.code,
+                   split=None, split_group_id=None)
+        row["diagnostics"].append(diag.to_dict())
+
+
+def _write_candidate(document, snapshot, record, row, exporter, mode, config):
+    view = _document_view(document, mode)
+    text = document_plain_text(document) if mode.legacy_txt else view.text
+    document_id = snapshot.document_id
+    output = config.views.training_output
+    metadata = None
+    if output.include_metadata:
+        metadata = {"source_format": _source_format(row["path"], row["format"]), "status": "accepted"}
+        if record.language is not None:
+            metadata["language"] = record.language
+    record_kwargs = {
+        "document_id": document_id,
+        "text": text,
+        "source_refs": [source_ref_from_snapshot(snapshot)],
+        "split": row["split"],
+        "split_group_id": row["split_group_id"],
+        "metadata": metadata,
+    }
+    if not mode.legacy_txt:
+        record_kwargs.update({
+            "text_format": mode.text_format,
+            "schema_version": mode.record_schema,
+            "text_view": view.record_ref(),
+        })
+    text_record = build_text_record(**record_kwargs)
+    assert exporter is not None
+    exporter.write_record(text_record)
 
 
 def _run_id_check(run_id: object) -> str:
@@ -664,6 +778,11 @@ def run_pipeline(
     except OSError as exc:
         _fail("INVENTORY_FAILED", f"cannot inventory knowledge source: {exc}")
 
+    partitions = Partitions()
+    for assignment in checked_splits.values():
+        partitions.check(assignment.split, group=assignment.split_group_id)
+    entries = list(_representatives(entries, checked_sources, checked_splits,
+                                    config, partitions))
     run_dir = config.output_root / run_id
     if run_dir.exists():
         _fail("RUN_EXISTS", "output directory for run already exists")
@@ -726,6 +845,9 @@ def run_pipeline(
         max_fallback_pages=pdf_cfg.max_fallback_pages,
         character_diagnostics=pdf_cfg.character_diagnostics,
         character_recovery=pdf_cfg.character_recovery,
+        layout=pdf_cfg.layout,
+        structure=pdf_cfg.structure,
+        elements=pdf_cfg.elements,
     ))
     registry.register(Fb2Extractor(
         xml_limits, max_nodes=xml_cfg.max_nodes,
@@ -782,7 +904,6 @@ def run_pipeline(
                 splits=checked_splits,
                 registry=registry,
                 store=store,
-                exporter=exporter,
                 seen_document_ids=seen_document_ids,
             )
             report_entries.append(report_entry)
@@ -793,6 +914,8 @@ def run_pipeline(
 
         shard: ShardArtifact | None = None
         if exporter is not None:
+            _publish(report_entries, manifest_entries, store, exporter, mode,
+                     config, checked_sources, checked_splits, partitions)
             shard = exporter.finalize(publish_empty=False)
             exporter = None
 

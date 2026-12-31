@@ -1,5 +1,7 @@
 # Normalización conservadora y calidad básica
 
+La política opt-in de perfiles, métricas por hoja/página e idioma local de CORPUS-20 está documentada en [quality-profiles.md](quality-profiles.md). El contrato básico descrito aquí sigue vigente cuando no se configura `data_curation.quality`.
+
 CORPUS-06 añade dos servicios locales e independientes sobre `DocumentIR`:
 
 - `mason.data.normalization` aplica reglas textuales conservadoras por tipo de bloque y, solo si cambia el texto, crea una revisión derivada trazable. No escribe snapshots ni modifica el documento de entrada.

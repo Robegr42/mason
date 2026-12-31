@@ -186,3 +186,77 @@ def measure_document(document: Document) -> dict[str, object]:
         "text_blank": not joined.strip(),
         "extraction_diagnostics": diagnostics,
     }
+
+
+def measure_units(document: Document, *, max_leaves: int = 5_000,
+                  max_pages: int = 1_000) -> dict[str, object]:
+    """Bounded technical counts by leaf and page; never includes source text."""
+    from mason.data.quality.profiles import PROSE_KINDS
+
+    leaves = document.leaves()
+    blocks: list[dict[str, object]] = []
+    pages: dict[int, dict[str, int]] = {}
+    for leaf in leaves[:max_leaves]:
+        value = leaf.text or ""
+        counts = {"characters": len(value), "letters": 0,
+                  "replacement_chars": value.count("\ufffd"),
+                  "private_use_chars": 0, "bidi_marks": 0,
+                  "newlines": value.count("\n")}
+        scripts: dict[str, int] = {}
+        for char in value:
+            code = ord(char)
+            if _is_private_use(code):
+                counts["private_use_chars"] += 1
+            if code in _BIDI_CODEPOINTS:
+                counts["bidi_marks"] += 1
+            if unicodedata.category(char).startswith("L"):
+                counts["letters"] += 1
+                script = _script_for(code)
+                scripts[script] = scripts.get(script, 0) + 1
+        page = leaf.page or next((item.page for item in leaf.provenance
+                                  if item.page is not None), None)
+        blocks.append({"block_id": leaf.block_id, "kind": leaf.kind,
+                       "page": page, "rule_version": "quality-units-1",
+                       "prose_applicable": leaf.kind in PROSE_KINDS,
+                       "counts": counts,
+                       "scripts": {key: scripts[key] for key in sorted(scripts)}})
+        if page is not None and (page in pages or len(pages) < max_pages):
+            unit = pages.setdefault(page, {key: 0 for key in counts})
+            for key, count in counts.items():
+                unit[key] += count
+    uncertain = sum(
+        len(item.details.get("elements", {}).get("uncertain", ()))
+        for item in document.diagnostics if item.code == "PDF_ELEMENTS")
+    return {"rule_version": "quality-units-1",
+            "total_leaves": len(leaves),
+            "reported_leaves": len(blocks),
+            "truncated": len(leaves) > max_leaves,
+            "blocks": blocks,
+            "pages": [{"page": page, "counts": pages[page]}
+                      for page in sorted(pages)],
+            "page_truncated": len(pages) >= max_pages and
+                              any(block["page"] not in pages for block in blocks),
+            "uncertain_pdf_elements": uncertain}
+
+
+def technical_ratio(metrics: dict[str, object], granular: dict[str, object],
+                    metric: str) -> dict[str, object]:
+    """Return an explicit numerator/denominator; zero denominator abstains."""
+    chars = metrics["characters"]
+    if metric == "private_use_ratio":
+        numerator, denominator = metrics["unicode"]["private_use_chars"], chars
+    elif metric == "bidi_mark_ratio":
+        numerator = metrics["unicode"]["bidi_marks"]
+        denominator = chars
+    elif metric == "unassigned_ratio":
+        numerator, denominator = metrics["categories"]["unassigned"], chars
+    elif metric == "uncertain_element_ratio":
+        numerator = granular["uncertain_pdf_elements"]
+        denominator = metrics["blocks"]["total"]
+    else:
+        raise ValueError("unknown technical metric")
+    return {"numerator": numerator, "denominator": denominator,
+            "unit": "characters" if metric != "uncertain_element_ratio"
+                    else "leaf_blocks",
+            "value": numerator / denominator if denominator else None,
+            "not_applicable": denominator == 0}

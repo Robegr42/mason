@@ -18,7 +18,7 @@ _VIEW_VERSIONS = {
     MARKDOWN_VIEW_FORMAT: MARKDOWN_VIEW_VERSION,
 }
 _INLINE_CONTAINER_KINDS = {"paragraph", "heading", "table_cell"}
-_INLINE_LEAF_KINDS = {"inline_text", "link", "code_span", "image"}
+_INLINE_LEAF_KINDS = {"inline_text", "link", "code_span", "image", "math"}
 _SAFE_LANGUAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$")
 
 

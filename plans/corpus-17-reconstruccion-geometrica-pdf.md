@@ -1,6 +1,6 @@
 # CORPUS-17 — Reconstrucción geométrica PDF
 
-**Estado:** plan propuesto; no implementado. **Base comprobada:** `feat/corpus-pipeline` en `0cfbe5a`, más CORPUS-15/16 locales sin commit. **Fuentes:** `CORPUS_PIPELINE_SPEC.md` §6.4 y lote 17; `docs/data/pdf.md`, `pdf-fallback.md`, `pdf-recovery.md` y `pdf-repair.md`.
+**Estado:** implementado en el checkout; pendiente de revisión y publicación. **Base:** `feat/corpus-pipeline` en `602735f`, con CORPUS-15/16 publicados. **Fuentes:** `CORPUS_PIPELINE_SPEC.md` §6.4 y lote 17; `docs/data/pdf.md`, `pdf-fallback.md`, `pdf-recovery.md` y `pdf-repair.md`.
 
 ## Objetivo y contrato actual
 

@@ -150,6 +150,7 @@ _BLOCK_TAGS = frozenset({
     "hgroup", "hr", "li", "main", "menu", "nav", "noscript", "ol", "p",
     "pre", "section", "table", "tbody", "td", "tfoot", "th", "thead", "tr",
     "ul", "caption", "legend", "summary", "center", "plaintext", "xmp",
+    "math",
 })
 
 
@@ -552,6 +553,7 @@ class _Converter:
         self.empty_omitted = 0
         self.table_spans = 0
         self.unknown_elements = 0
+        self.math_unsupported = 0
 
     def note_excluded(self, reason: str) -> None:
         self.excluded[reason] = self.excluded.get(reason, 0) + 1
@@ -699,6 +701,14 @@ class _Converter:
                 if tag == "img":
                     self._image(child, segments)
                     continue
+                if tag == "math":
+                    from .math_markup import mathml_dom_tokens
+                    parsed = mathml_dom_tokens(child)
+                    if parsed is None:
+                        self.math_unsupported += 1
+                    else:
+                        self._append_plain(segments, parsed[0])
+                    continue
                 if tag == "code":
                     exact = self._collect_exact_text(child, chain)
                     if exact:
@@ -754,6 +764,17 @@ class _Converter:
                     continue
                 if tag == "img":
                     self._image(child, segments)
+                    continue
+                if tag == "math":
+                    from .math_markup import mathml_dom_tokens
+                    parsed = mathml_dom_tokens(child)
+                    if parsed is None:
+                        self.math_unsupported += 1
+                    else:
+                        value, tokens = parsed
+                        self._append_segment(segments, "math", value,
+                                             {"representation": "mathml_tokens_1",
+                                              "tokens": tokens})
                     continue
                 if tag == "code":
                     exact = self._collect_exact_text(child, chain)
@@ -946,6 +967,17 @@ class _Converter:
                        path: str, depth: int) -> list[Block]:
         tag = element.tag
         chain = ancestors + (tag,)
+        if tag == "math":
+            from .math_markup import mathml_dom_tokens
+            parsed = mathml_dom_tokens(element)
+            if parsed is None:
+                self.math_unsupported += 1
+                return []
+            value, tokens = parsed
+            item = self._leaf("equation", value, path,
+                              {"representation": "mathml_tokens_1",
+                               "tokens": tokens}, depth)
+            return [item] if item is not None else []
         if tag in _HEADINGS:
             return self._inline_element_block(
                 "heading", {"level": int(tag[1])}, element, ancestors, path,
@@ -1312,6 +1344,13 @@ class HtmlExtractor:
                 "Unmapped elements were traversed preserving their child text",
                 Severity.INFO, "convert",
                 details={"count": converter.unknown_elements},
+            ))
+        if converter.math_unsupported:
+            diagnostics.append(Diagnostic(
+                "HTML_MATH_UNSUPPORTED",
+                "Math markup outside the literal token subset was omitted",
+                Severity.WARNING, "convert",
+                details={"count": converter.math_unsupported},
             ))
         leaf_replacement = sum(
             (leaf.text or "").count("\ufffd")

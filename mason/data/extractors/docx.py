@@ -9,6 +9,7 @@ from .archive import (ArchiveError, ArchiveLimits, SafeArchive, failure,
                       make_document, member_path)
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,9 @@ class DocxExtractor:
                         if node.get(W + "id"):
                             note_refs.append(("footnote" if node.tag == W + "footnoteReference"
                                               else "endnote", node.get(W + "id")))
+                    elif node.tag in (M + "oMath", M + "oMathPara"):
+                        unsupported.add("OMML_mixed_or_unsupported")
+                        return
                     elif node.tag in (W + "drawing", W + "pict", W + "object", W + "altChunk"):
                         unsupported.add(node.tag.rsplit("}", 1)[-1])
                     for child in node:
@@ -94,6 +98,20 @@ class DocxExtractor:
                 return "".join(pieces).strip()
 
             def paragraph(element, locator):
+                math_nodes = [child for child in element
+                              if child.tag in (M + "oMath", M + "oMathPara")]
+                if math_nodes:
+                    from .math_markup import omml_tokens
+                    visible_others = [child for child in element
+                                      if child.tag != W + "pPr" and child not in math_nodes]
+                    if len(math_nodes) == 1 and not visible_others:
+                        parsed = omml_tokens(math_nodes[0])
+                        if parsed is not None:
+                            value, tokens = parsed
+                            return block("equation", value, locator,
+                                         attrs={"representation": "omml_tokens_1",
+                                                "tokens": tokens})
+                    unsupported.add("OMML_mixed_or_unsupported")
                 text = ptext(element)
                 if not text:
                     return None

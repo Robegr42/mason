@@ -10,7 +10,10 @@ from mason.data.document import (Diagnostic, Document, Severity,
                                  freeze_mapping, thaw_json)
 from mason.data.normalization.report import NormalizationReport
 from mason.data.normalization.rules import CONSERVATIVE_PROFILE, validate_profile
-from mason.data.quality.metrics import measure_document
+from mason.data.quality.metrics import (measure_document, measure_units,
+                                        technical_ratio)
+from mason.data.quality.profiles import POLICY_VERSION, QualityPolicy
+from mason.data.quality.language import LanguageDetector, assess_language
 
 QUALITY_REPORT_SCHEMA_VERSION = "1.0"
 QUALITY_DECISIONS = ("accept", "review", "reject", "abstain")
@@ -268,11 +271,20 @@ def evaluate_quality(
     normalization_report: NormalizationReport | None = None,
     profile: str = CONSERVATIVE_PROFILE,
     require_content_quality: bool = False,
+    policy: QualityPolicy | None = None,
+    source_language: str | None = None,
+    detector: LanguageDetector | None = None,
 ) -> QualityReport:
     """Evalúa calidad técnica y declara la abstención de contenido."""
     if not isinstance(document, Document):
         _fail("INVALID_DOCUMENT", "expected Document")
-    validate_profile(profile)
+    if policy is None:
+        validate_profile(profile)
+        if detector is not None or source_language is not None:
+            _fail("INVALID_QUALITY_INPUT", "language evidence requires a quality policy")
+    elif not isinstance(policy, QualityPolicy) or profile != CONSERVATIVE_PROFILE:
+        _fail("INVALID_QUALITY_INPUT", "quality policy conflicts with legacy profile")
+    active_profile = policy.profile if policy is not None else profile
     if type(require_content_quality) is not bool:
         _fail("INVALID_QUALITY_REPORT", "require_content_quality must be bool")
     if normalization_report is not None:
@@ -330,6 +342,33 @@ def evaluate_quality(
                                       "PARTIAL_DOCUMENT"}):
             _add_unique(warnings, item.code)
 
+    granular = None
+    language = None
+    threshold_results: list[dict[str, object]] = []
+    if policy is not None:
+        granular = measure_units(document)
+        language = assess_language(
+            document, profile=policy.profile, policy=policy.language,
+            source_language=source_language, detector=detector)
+        if language["reason"] in {"model_unavailable", "model_hash_mismatch",
+                                  "model_invalid"}:
+            _add_unique(warnings, "LANGUAGE_MODEL_UNAVAILABLE")
+        if language["declared_disagrees"] is True:
+            _add_unique(warnings, "LANGUAGE_DECLARATION_MISMATCH")
+        for threshold in policy.thresholds:
+            evidence = technical_ratio(metrics, granular, threshold.metric)
+            triggered = (evidence["value"] is not None and
+                         evidence["value"] >= threshold.at_least)
+            threshold_results.append({"metric": threshold.metric,
+                                      "action": threshold.action,
+                                      "at_least": float(threshold.at_least),
+                                      "triggered": triggered, **evidence})
+            if triggered:
+                if threshold.action == "reject":
+                    _add_unique(blockers, "TECHNICAL_THRESHOLD_REJECT")
+                else:
+                    _add_unique(warnings, "TECHNICAL_THRESHOLD_REVIEW")
+
     normalization = _normalization_summary(normalization_report)
     extraction_status = ("blocked" if blockers else
                          "review" if (warnings or abstentions) else "ok")
@@ -344,11 +383,17 @@ def evaluate_quality(
         "normalization": normalization,
         "extraction_diagnostics": metrics["extraction_diagnostics"],
     }
+    if policy is not None:
+        extraction_quality["policy"] = {"version": POLICY_VERSION,
+                                         "profile": policy.profile,
+                                         "thresholds": threshold_results}
+        extraction_quality["units"] = granular
+        extraction_quality["language"] = language
     content_quality = {
         "evaluated": False,
         "decision": "abstain",
         "reason_codes": ["CONTENT_QUALITY_NOT_CALIBRATED"],
-        "profile": profile,
+        "profile": active_profile,
         "metrics": {
             "profile_fit": None,
             "linguistic_quality": None,
@@ -383,7 +428,7 @@ def evaluate_quality(
 
     return QualityReport(
         schema_version=QUALITY_REPORT_SCHEMA_VERSION,
-        profile=profile,
+        profile=active_profile,
         extraction_quality=extraction_quality,
         content_quality=content_quality,
         decision=decision,
