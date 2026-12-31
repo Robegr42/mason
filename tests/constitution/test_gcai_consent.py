@@ -13,7 +13,7 @@ from tests.constitution.fixtures import PROJECT_ID, make_project
 from tests.constitution.test_preferences import pair, annotation
 
 
-class GCAIConsentTests(unittest.TestCase):
+class GCAIConsentFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -39,6 +39,8 @@ class GCAIConsentTests(unittest.TestCase):
         return StatementPermission(project_id=PROJECT_ID, event_id=event_id, statement_id='value-1',
             statement_digest=self.statement.digest_sha256, actor_id=actor, purposes=purposes, revoked=revoked)
 
+
+class GCAIConsentTests(GCAIConsentFixture):
     def test_permission_required_and_revocation_invalidates_manifest(self):
         with self.assertRaises(PersistenceError):
             freeze_inputs(self.store, project_id=PROJECT_ID, dataset_id='dataset', manifest_digest=self.dataset.digest_sha256,

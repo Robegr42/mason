@@ -4,12 +4,12 @@ from mason.constitution.active_learning.deliberation import deliberate_preferenc
 from mason.constitution.persistence import SQLiteStore, PersistenceError
 from mason.constitution.preferences.service import register_batch
 from mason.constitution.preferences.splits import create_dataset
-from tests.constitution.test_active_learning_queue import ActivePreferenceTests
+from tests.constitution.test_active_learning_queue import ActivePreferenceFixture
 from tests.constitution.fixtures import PROJECT_ID, make_project
 from tests.constitution.test_preferences import pair, annotation
 
 
-class DeliberationTests(ActivePreferenceTests):
+class DeliberationTests(ActivePreferenceFixture):
     def test_opt_in_and_origin_counts_do_not_create_authority(self):
         store=SQLiteStore(Path(self.temp.name)/'deliberation.db'); self.addCleanup(store.close)
         store.create_project(make_project())

@@ -14,7 +14,7 @@ from tests.constitution.fixtures import PROJECT_ID, make_project
 from tests.constitution.test_preferences import pair, annotation
 
 
-class ActivePreferenceTests(unittest.TestCase):
+class ActivePreferenceFixture(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.store=SQLiteStore(Path(self.temp.name)/'active.db'); self.addCleanup(self.store.close)
@@ -31,6 +31,8 @@ class ActivePreferenceTests(unittest.TestCase):
 
     def rev(self): return self.store.get_state(PROJECT_ID).revision
 
+
+class ActivePreferenceTests(ActivePreferenceFixture):
     def test_test_excluded_and_response_records_new_evidence(self):
         pool=create_pool(self.store,project_id=PROJECT_ID,pool_id='pool',actor_id='admin',dataset_id='dataset',
                          dataset_digest=self.dataset.digest_sha256,expected_revision=self.rev())

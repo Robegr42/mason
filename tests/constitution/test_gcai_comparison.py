@@ -5,11 +5,11 @@ from mason.constitution.icai.experiment import freeze as freeze_icai
 from mason.constitution.persistence import PersistenceError
 from mason.constitution.providers.fake import FakeProvider, FakeReply
 from tests.constitution.test_icai import Predictor
-from tests.constitution.test_gcai import GCAIGenerationTests
+from tests.constitution.test_gcai import GCAIGenerationFixture
 from tests.constitution.fixtures import PROJECT_ID
 
 
-class GCAIComparisonTests(GCAIGenerationTests):
+class GCAIComparisonTests(GCAIGenerationFixture):
     def prepare_comparison(self):
         manifest = self.setup_inputs()
         source = manifest['reasons'][0]['annotation_id']

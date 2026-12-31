@@ -12,7 +12,7 @@ from tests.constitution.fixtures import PROJECT_ID, make_project
 from tests.constitution.test_preferences import pair, annotation
 
 
-class ICAIGenerationTests(unittest.TestCase):
+class ICAIGenerationFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -34,6 +34,8 @@ class ICAIGenerationTests(unittest.TestCase):
                           run_id=run_id, seed=1, max_examples=100, provider=provider)
         return result, provider
 
+
+class ICAIGenerationTests(ICAIGenerationFixture):
     def test_only_train_sent_to_provider(self):
         train = next(e[0] for e in self.manifest.entries if e[3] == 'train')
         (hypotheses, _), provider = self.invoke(train, 'run-train')
@@ -64,7 +66,7 @@ class Predictor:
         return Prediction(self.choice)
 
 
-class ICAIExperimentTests(ICAIGenerationTests):
+class ICAIExperimentTests(ICAIGenerationFixture):
     def test_frozen_test_is_consumed_once_and_survives_reopen(self):
         from mason.constitution.icai.experiment import freeze, evaluate_test_once, get_experiment, get_result
         from mason.constitution.persistence import PersistenceError

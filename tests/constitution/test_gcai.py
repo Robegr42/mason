@@ -5,11 +5,11 @@ from mason.constitution.gcai.inputs import freeze_inputs
 from mason.constitution.gcai.permissions import record_permission
 from mason.constitution.providers.fake import FakeProvider, FakeReply
 from mason.constitution.providers.errors import ProviderError
-from tests.constitution.test_gcai_consent import GCAIConsentTests
+from tests.constitution.test_gcai_consent import GCAIConsentFixture
 from tests.constitution.fixtures import PROJECT_ID
 
 
-class GCAIGenerationTests(GCAIConsentTests):
+class GCAIGenerationFixture(GCAIConsentFixture):
     def setup_inputs(self):
         record_permission(self.store, self.permission('grant'), expected_revision=self.rev())
         seed = next(str(i) for i in range(100) if int(canonical_sha256({'seed':str(i),'statement_id':'value-1'}),16) % 3 == 0)
@@ -25,6 +25,8 @@ class GCAIGenerationTests(GCAIConsentTests):
                               run_id=run_id, channel=channel, provider=provider, seed=7)
         return hypotheses, provider
 
+
+class GCAIGenerationTests(GCAIGenerationFixture):
     def test_contextual_reason_exact_and_general_unpaired_value(self):
         manifest = self.setup_inputs()
         reason_id = manifest['reasons'][0]['annotation_id']
