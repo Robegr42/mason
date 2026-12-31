@@ -42,3 +42,23 @@ class SnapshotReader:
         if inventory(source, result).state != "complete":
             raise SourceError("PARTIAL_SOURCE", "Incomplete snapshot")
         return result
+
+
+class ManifestReader:
+    """Read complete revisions from one verified constitutional source view."""
+
+    def __init__(self, run_dir, storage_root, report, project_id, resolve_source):
+        from mason.data.views import _ViewAccess
+        try:
+            self._access = _ViewAccess(run_dir, storage_root, report, project_id,
+                                       resolve_source, "constitutional_sources")
+        except ContractError:
+            raise SourceError("SOURCE_ACCESS_DENIED", "Constitutional view unavailable") from None
+
+    def get_document(self, project_id, document_id, revision_id):
+        try:
+            source, ref, _, _ = self._access.lookup(project_id, document_id, revision_id)
+        except ContractError:
+            raise SourceError("SOURCE_ACCESS_DENIED", "Constitutional view unavailable") from None
+        return SnapshotReader(self._access.store, source, ref).get_document(
+            project_id, document_id, revision_id)

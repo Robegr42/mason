@@ -67,7 +67,7 @@ class SourcesTests(unittest.TestCase):
 
     def test_curated_fixture_preserves_leaves_and_locations(self):
         revision = replace(self.doc.revision, extractor_name='fixture')
-        # Fixtures exercise the reader contract; production adapters are still pending.
+        # Exercise nested leaves independently of the on-disk view adapter.
         tree = Block('parent', 'duplicate', children=(Block('heading', 'Título', page=1, locator='p1', kind='heading'), Block('text', 'Árbol 🌱 y paz', page=2, locator='p2'), Block('definition', 'Definición'), Block('exception', 'Excepción'), Block('table', 'Celda')))
         fixture = CuratedDocument(PROJECT_ID, revision, (tree,))
         self.assertEqual([x.block_id for x in fixture.leaves()], ['heading', 'text', 'definition', 'exception', 'table'])
@@ -75,3 +75,54 @@ class SourcesTests(unittest.TestCase):
         register(self.store, self.source, fixture, expected_revision=self.state.revision)
         span = replace(self.span(), page=2, locator='p2')
         self.assertEqual(verify_span(self.store, Reader(fixture), PROJECT_ID, span), '🌱')
+
+
+class CuratedViewTests(unittest.TestCase):
+    def test_constitution_only_pdf_register_and_revoke(self):
+        from mason.constitution.sources.curated import ManifestReader
+        from mason.data import load_config_yaml, run_pipeline
+        from tests.data.test_pdf import build_pdf, _text_content
+        from tests.data.test_pipeline_txt import config_text, make_source
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            raw = build_pdf([{"content": _text_content("Primera página")},
+                             {"content": _text_content("Árbol y paz")}])
+            (root / "docs/book.pdf").write_bytes(raw)
+            src = make_source(raw, project_id=PROJECT_ID, document_id="book", permissions=(
+                SourcePermission(purpose=PermissionPurpose.CONSTITUTIONAL_SOURCES,
+                                 status=PermissionStatus.ALLOWED),))
+            config_file = root / "config.yaml"
+            config_file.write_text(config_text(training_enabled=False).replace(
+                '"proj1"', f'"{PROJECT_ID}"').replace("*.txt", "*.pdf").replace(
+                "  extraction:", "  extraction:\n    formats: [pdf]").replace(
+                "  views:", "  views:\n    constitutional_sources: {enabled: true}"))
+            config = load_config_yaml(config_file, authorized_root=root)
+            result = run_pipeline(config, run_id="book-run", sources={"book.pdf": src})
+            current = {(PROJECT_ID, src.source_id, src.source_revision): src}
+            reader = ManifestReader(result.run_dir, root / "storage", result.report, PROJECT_ID,
+                                    lambda *key: current.get(key))
+            ref = result.document_ir_manifest.documents[0].snapshot
+            doc = reader.get_document(PROJECT_ID, "book", ref.revision_id)
+            leaf = doc.leaves()[1]
+            self.assertEqual(leaf.page, 2)
+            self.assertTrue(leaf.locator)
+            repo = SQLiteStore(":memory:")
+            self.addCleanup(repo.close)
+            state = repo.create_project(make_project())
+            state = register(repo, src, doc, expected_revision=state.revision)
+            span = EvidenceSpan(span_id="quote", source_id=src.source_id,
+                                source_revision=src.source_revision, document_id="book",
+                                revision_id=ref.revision_id, derived_sha256=ref.derived_sha256,
+                                block_id=leaf.block_id, offset_start=0, offset_end=5,
+                                excerpt_sha256=exact_text_sha256("Árbol"),
+                                page=2, locator=leaf.locator)
+            self.assertEqual(verify_span(repo, reader, PROJECT_ID, span), "Árbol")
+            commit_span(repo, reader, PROJECT_ID, span, expected_revision=state.revision)
+            for wrong in (replace(span, page=1), replace(span, locator="wrong")):
+                with self.assertRaises(SourceError):
+                    verify_span(repo, reader, PROJECT_ID, wrong)
+            current.clear()
+            with self.assertRaises(SourceError):
+                verify_span(repo, reader, PROJECT_ID, span)
