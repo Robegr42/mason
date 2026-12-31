@@ -33,7 +33,8 @@ from mason.data.extractors.pdf_repair import (DerivedSource, repair_diagnostic_d
 from mason.data.ingestion import InventoryEntry, InventoryRequest, dispatch, inventory
 from mason.data.normalization import normalize_document
 from mason.data.quality import evaluate_quality
-from . import checkpoints
+from mason.data import similarity, splits as grouping
+from . import checkpoints, execution, filters, progress
 from mason.data.registry import ExtractorRegistry
 from mason.data.reports import (DIAGNOSTICS_REPORT_REL, DOCUMENTS_REPORT_REL,
                                 DOCUMENT_IR_MANIFEST_REL, RUN_REPORT_REL,
@@ -43,7 +44,8 @@ from mason.data.reports import (DIAGNOSTICS_REPORT_REL, DOCUMENTS_REPORT_REL,
                                 serialize_diagnostic_rows, serialize_entries,
                                 verify_run, write_document_ir_manifest,
                                 write_run_report, write_training_corpus_manifest)
-from mason.data.reports.io import write_bytes_atomic
+from mason.data.reports import view_manifests
+from mason.data.reports.io import write_bytes_atomic, write_json_atomic
 from mason.data.reports.manifests import (DOCUMENT_PIPELINE_NAME,
                                           DOCUMENT_PIPELINE_VERSION,
                                           EXTRACTOR_NAME, EXTRACTOR_VERSION,
@@ -53,7 +55,7 @@ from mason.data.reports.manifests import (DOCUMENT_PIPELINE_NAME,
 from mason.data.reports.run_report import (MULTIFORMAT_REPORT_SCHEMA_VERSION,
                                            REPORT_SCHEMA_VERSION,
                                            diagnostic_rows)
-from mason.data.selection import Partitions, content_key
+from mason.data.selection import Partitions, canonical_text, content_key
 from mason.data.sources import SnapshotRef, SnapshotStore
 
 _TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
@@ -73,8 +75,16 @@ def _diag(code: str, message: str, severity: Severity = Severity.ERROR,
 class SplitAssignment:
     split: str | None = None
     split_group_id: str | None = None
+    parents: tuple[str, ...] = ()
+    reserved: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.reserved) is not bool or (self.reserved and self.split is not None):
+            _fail("INVALID_SPLIT", "Reserved entries must have null split")
+        if type(self.parents) is not tuple:
+            _fail("INVALID_SPLIT", "Expected a tuple of parent document IDs")
+        for parent in self.parents:
+            require_id(parent, "parent")
         if self.split is not None and self.split not in ALLOWED_SPLITS:
             _fail("INVALID_SPLIT", "split must be train, validation, test or null")
         if self.split_group_id is not None:
@@ -88,6 +98,8 @@ class PipelineResult:
     report: RunReport
     document_ir_manifest: DocumentIRManifest
     training_corpus_manifest: TrainingCorpusManifest | None
+    identity_hits: int = 0
+    similarity_hits: int = 0
 
 
 class _ReadError(Exception):
@@ -175,6 +187,8 @@ def _validate_inputs(config: PipelineConfig, run_id: str,
                 _fail("INVALID_SPLIT", "split paths must be nonempty strings")
             if not isinstance(assignment, SplitAssignment):
                 _fail("INVALID_SPLIT", "split mapping values must be SplitAssignment")
+            if (assignment.parents or assignment.reserved) and not config.group_policy:
+                _fail("INVALID_SPLIT", "Parent links and reservations require split_policy")
             checked_splits[path] = assignment
     return checked_sources, checked_splits
 
@@ -233,7 +247,7 @@ def _run_mode(config: PipelineConfig) -> _RunMode:
     formats = config.extraction.formats
     text_format = config.views.training_output.text_format
     legacy = formats == ("txt",) and text_format == "plain"
-    if legacy:
+    if legacy and not config.group_policy:
         return _RunMode(
             True, MANIFEST_SCHEMA_VERSION, REPORT_SCHEMA_VERSION,
             TEXT_RECORD_SCHEMA_VERSION, "plain",
@@ -251,8 +265,9 @@ def _run_mode(config: PipelineConfig) -> _RunMode:
     else:
         extractor_name = new_formats[0]
     return _RunMode(
-        False, MULTIFORMAT_MANIFEST_SCHEMA_VERSION,
-        MULTIFORMAT_REPORT_SCHEMA_VERSION,
+        False, grouping.SCHEMA if config.group_policy else MULTIFORMAT_MANIFEST_SCHEMA_VERSION,
+        (view_manifests.REPORT_SCHEMA if config.views.purposes else
+         grouping.SCHEMA if config.group_policy else MULTIFORMAT_REPORT_SCHEMA_VERSION),
         MULTIBLOCK_TEXT_RECORD_SCHEMA_VERSION, text_format,
         DOCUMENT_PIPELINE_NAME, DOCUMENT_PIPELINE_VERSION,
         extractor_name, "1.0",
@@ -334,7 +349,9 @@ def _representatives(entries, sources, splits, config, partitions):
             candidates[entry.sha256] = rank
     for entry in entries:
         if entry.state in {"admissible", "alias"}:
-            path = candidates[entry.sha256][-1]
+            # An indexed occurrence must be bound to its own source record.
+            # Reusing a different source's snapshot would invalidate its spans.
+            path = entry.path if config.identity_index or config.group_policy else candidates[entry.sha256][-1]
             entry = replace(entry, representative=path,
                             state="admissible" if entry.path == path else "alias")
         yield entry
@@ -350,6 +367,7 @@ def _process_entry(
     registry: ExtractorRegistry,
     store: SnapshotStore,
     seen_document_ids: set[str],
+    hits: list,
 ) -> tuple[dict, SnapshotRef | None]:
     if entry.state == "omitted":
         diagnostics = list(entry.diagnostics)
@@ -402,11 +420,15 @@ def _process_entry(
                      {"status": record.status.value})
         return _report_entry(entry.path, "rejected", code, entry.state,
                              entry.format, list(entry.diagnostics) + [diag]), None
-    if config.privacy and not config.privacy.permits_license(record.license):
-        diag = _diag("LICENSE_NOT_ALLOWED", "Missing or unapproved source license")
-        return _report_entry(entry.path, "rejected", diag.code, entry.state,
-                             entry.format, [diag]), None
     requested_format = _requested_format(entry)
+    if config.privacy:
+        metadata = (record.title, record.author_or_entity, record.sanitized_uri,
+                    record.license, record.scope, record.document_date)
+        decision, blocked = filters.assess(config, record, requested_format, "source", metadata)
+        if blocked:
+            return _report_entry(entry.path, "rejected", blocked.code, entry.state,
+                                 entry.format, [decision, blocked]), None
+        entry = replace(entry, diagnostics=(*entry.diagnostics, decision))
     expected_inventory_format = (
         "zip" if requested_format in {"epub", "docx", "odt"}
         else "pdf" if requested_format == "pdf"
@@ -496,10 +518,11 @@ def _process_entry(
         )
 
     checkpoint = (checkpoints.checkpoint_path(store, config, record, entry)
-                  if config.checkpoints else None)
+                  if config.checkpoints or config.execution else None)
     cached = checkpoints.restore(checkpoint, store, record)
     try:
         if cached is not None:
+            hits.append(entry.path)
             extraction = cached
         elif requested_format in {"markdown", "html", "xhtml", "epub", "docx",
                                 "odt", "pdf", "fb2", "xml", "json", "jsonl",
@@ -584,15 +607,15 @@ def _process_entry(
             return _report_entry(entry.path, "rejected", code, entry.state,
                                  entry.format, diagnostics), None
     if config.privacy:
-        # Check both saved revisions and the selected rendering before any write.
-        texts = (leaf.text or "" for doc in (extracted_document, document)
-                 for leaf in doc.leaves())
-        code = config.privacy.check(text) or next(
-            (hit for value in texts if (hit := config.privacy.check(value))), None)
-        if code:
-            diag = _diag(code, "Document excluded by local privacy policy")
-            return _report_entry(entry.path, "rejected", code, entry.state,
-                                 entry.format, [diag]), None
+        decision, blocked = filters.assess(
+            config, record, requested_format, "content",
+            filters.document_values(extracted_document, document, text),
+            document.revision.revision_id)
+        if blocked:
+            receipts = [d for d in diagnostics if d.code == "PRIVACY_DECISION"]
+            return _report_entry(entry.path, "rejected", blocked.code, entry.state,
+                                 entry.format, receipts + [decision, blocked]), None
+        diagnostics.append(decision)
     document_id = document.revision.document_id
     if document_id in seen_document_ids:
         diag = _diag("DUPLICATE_DOCUMENT_ID",
@@ -610,6 +633,8 @@ def _process_entry(
         if cached is None:
             checkpoints.save(checkpoint, original or snapshot, extraction.diagnostics)
     except ContractError as exc:
+        if config.execution:
+            raise
         code = exc.code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", exc.code) else "SNAPSHOT_WRITE_FAILED"
         diag = _diag(code, exc.message, Severity.ERROR, "snapshot")
         diagnostics.append(diag)
@@ -633,6 +658,12 @@ def _process_entry(
         diagnostics.append(diag)
         return _report_entry(entry.path, "not_assigned", diag.code, entry.state,
                              entry.format, diagnostics, snapshot), snapshot
+    if any(d.code == "PRIVACY_DECISION" and "training" in d.details["withheld"]
+           for d in diagnostics):
+        diag = _diag("PRIVACY_VIEW_WITHHELD", "Privacy policy excludes training",
+                     Severity.WARNING, "privacy")
+        return _report_entry(entry.path, "not_assigned", diag.code, entry.state,
+                             entry.format, diagnostics + [diag], snapshot), snapshot
     if not _permission_allows_training(record):
         diag = _diag("TRAINING_NOT_AUTHORIZED",
                      "training purpose permission is not explicitly allowed",
@@ -648,31 +679,65 @@ def _process_entry(
 
 
 def _publish(report_entries, manifest_entries, store, exporter, mode, config,
-             sources, splits, partitions):
+             sources, splits, partitions, index, formats, catalog, near):
     """Preflight the full inventory, then stream selected snapshots in path order."""
     snapshots = {item.path: item.snapshot for item in manifest_entries}
+    cached = index.lookup(snapshots) if index else {}
+    all_keys = {}
+    first = {}
     keys = {}
     representatives = {}
+
+    def rank(path):
+        assignment = splits.get(path, SplitAssignment())
+        if index:
+            ref = snapshots[path]
+            return (assignment.split is None, ref.source_id, ref.source_revision,
+                    ref.document_id, path)
+        return (assignment.split is None, path)
+
+    policy = config.group_policy
+    receipt = None
+    if policy:
+        inputs = grouping.inputs_for(report_entries, sources, splits, snapshots, config.project.id)
+        decisions = grouping.resolve(policy, inputs, {r.revision_id: r for r in snapshots.values()},
+                                     store, config.project.id, catalog, near)
+        for row in report_entries:
+            if row["status"] != "accepted":
+                continue
+            decision = decisions[row["revision_id"]]
+            reason = decision["exclusion"]
+            if reason:
+                row.update(status="not_assigned", reason_code=reason, split=None, split_group_id=None)
+                row["diagnostics"].append(_diag(reason, "Group withheld from corpus",
+                                                Severity.WARNING, "selection").to_dict())
+            else:
+                row.update(split=decision["split"], split_group_id=decision["group"])
+
     for row in report_entries:
         path = row["path"]
         if path not in snapshots:
             continue
-        key = content_key(store.read(snapshots[path]))
+        key = cached.get(path) or content_key(store.read(snapshots[path]))
+        previous = first.setdefault(key, path)
+        if previous != path and (canonical_text(store.read(snapshots[previous])) !=
+                                 canonical_text(store.read(snapshots[path]))):
+            _fail("IDENTITY_COLLISION", "Exact comparison failed for a content group")
+        all_keys[path] = key
         assignment = splits.get(path, SplitAssignment())
         partitions.check(assignment.split, group=assignment.split_group_id,
                          binary=snapshots[path].source_sha256, content=key)
         if row["status"] == "accepted":
             keys[path] = key
-            rank = (assignment.split is None, path)
-            if key not in representatives or rank < representatives[key]:
-                representatives[key] = rank
+            if key not in representatives or rank(path) < representatives[key]:
+                representatives[key] = rank(path)
 
     # Keep the report in path order. A size-limited representative may fail,
     # so try the other eligible candidates before recording duplicate links.
     chosen = {}
     candidates = [row for row in report_entries if row["path"] in keys]
     candidates.sort(key=lambda row: (representatives[keys[row["path"]]][-1],
-                                     row["split"] is None, row["path"]))
+                                     rank(row["path"])))
     for row in candidates:
         path = row["path"]
         key = keys[path]
@@ -694,11 +759,20 @@ def _publish(report_entries, manifest_entries, store, exporter, mode, config,
                 ).to_dict())
                 continue
             except ContractError as exc:
+                if config.execution and exc.code != "RECORD_TOO_LARGE":
+                    raise
                 code = exc.code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", exc.code) else "INVALID_RECORD"
                 diag = _diag(code, exc.message, Severity.ERROR, "export")
         row.update(status="not_assigned", reason_code=diag.code,
                    split=None, split_group_id=None)
         row["diagnostics"].append(diag.to_dict())
+    if index:
+        from mason.data.identity_index import record_occurrences
+        record_occurrences(report_entries, snapshots, sources, all_keys, formats)
+    if policy:
+        selected = [r["revision_id"] for r in report_entries if r["status"] == "accepted"]
+        receipt = grouping.receipt(policy, inputs, decisions, selected, near)
+    return len(cached), receipt
 
 
 def _write_candidate(document, snapshot, record, row, exporter, mode, config):
@@ -742,6 +816,8 @@ def run_pipeline(
     run_id: str,
     sources: Mapping[str, SourceRecord],
     splits: Mapping[str, SplitAssignment] | None = None,
+    resume: bool = False,
+    cancel=None,
 ) -> PipelineResult:
     """Ejecuta TXT/Markdown -> snapshots DocumentIR -> manifiestos/reportes -> JSONL.
 
@@ -754,6 +830,15 @@ def run_pipeline(
     """
     checked_sources, checked_splits = _validate_inputs(config, run_id, sources, splits)
     _run_id_check(run_id)
+    if type(resume) is not bool or (cancel is not None and not callable(cancel)):
+        _fail("CONFIG_INVALID", "Invalid execution controls")
+    catalog = None
+    if config.group_policy:
+        if not config.views.training_corpus_enabled and not config.views.purposes:
+            _fail("INVALID_SPLIT_POLICY", "Partition decisions require training corpus")
+        catalog = config.group_policy.catalog(config.project.storage_root, config.project.id)
+    protected = similarity.protected_index(config.similarity, config.group_policy,
+                                           config.project.storage_root, config.project.id)
     unknown_splits = sorted(set(checked_splits) - set(checked_sources))
     if unknown_splits:
         _fail("INVALID_SPLIT", "split assignment has no matching SourceRecord")
@@ -783,11 +868,13 @@ def run_pipeline(
         partitions.check(assignment.split, group=assignment.split_group_id)
     entries = list(_representatives(entries, checked_sources, checked_splits,
                                     config, partitions))
-    run_dir = config.output_root / run_id
-    if run_dir.exists():
-        _fail("RUN_EXISTS", "output directory for run already exists")
-    mode = _run_mode(config)
-    store = SnapshotStore(config.project.storage_root, project_id=config.project.id)
+    with progress.coordinate(config, run_id, entries, checked_sources, checked_splits,
+                             resume, cancel) as journal:
+        return _execute(config, run_id, entries, checked_sources, checked_splits,
+                        partitions, catalog, protected, journal)
+
+
+def _registry(config):
     registry = ExtractorRegistry()
     registry.register(PlaintextExtractor(
         regional_codec=config.extraction.regional_codec,
@@ -873,12 +960,21 @@ def run_pipeline(
                 max_output_chars=records_cfg.max_output_chars,
                 max_field_chars=records_cfg.max_field_chars,
                 max_bytes=config.extraction.max_bytes))
-    try:
-        run_dir.mkdir(parents=True, exist_ok=False)
-    except OSError as exc:
-        _fail("RUN_DIRECTORY_FAILED", f"cannot create run directory: {exc}")
+    return registry
 
-    exporter: JsonlExporter | None = None
+
+def _execute(config, run_id, entries, checked_sources, checked_splits, partitions, catalog, protected, journal):
+    run_dir = journal.delivery if journal else config.output_root / run_id
+    mode = _run_mode(config)
+    store = SnapshotStore(config.project.storage_root, project_id=config.project.id)
+    registry = _registry(config)
+    if not journal:
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+        except OSError as exc:
+            _fail("RUN_DIRECTORY_FAILED", f"cannot create run directory: {exc}")
+
+    exporter = None
     try:
         if config.views.training_corpus_enabled:
             exporter_kwargs = {
@@ -888,36 +984,70 @@ def run_pipeline(
             if not mode.legacy_txt:
                 exporter_kwargs["text_format"] = mode.text_format
                 exporter_kwargs["schema_version"] = mode.record_schema
-            exporter = JsonlExporter(
-                run_dir / "artifacts" / "training_corpus",
-                **exporter_kwargs,
-            ).__enter__()
+            output = run_dir / "artifacts" / "training_corpus"
+            if journal:
+                exporter = progress.Segments(journal, config.execution.segment_records,
+                                             output, exporter_kwargs,
+                                             byte_limit=config.execution.segment_bytes)
+            else:
+                exporter = JsonlExporter(output, **exporter_kwargs).__enter__()
         report_entries: list[dict] = []
         manifest_entries: list[DocumentIRManifestEntry] = []
-        seen_document_ids: set[str] = set()
-        for entry in entries:
-            report_entry, snapshot = _process_entry(
-                entry,
-                config=config,
-                mode=mode,
-                sources=checked_sources,
-                splits=checked_splits,
-                registry=registry,
-                store=store,
-                seen_document_ids=seen_document_ids,
-            )
+        for entry, report_entry, snapshot, hit in execution.process(
+                entries, config, mode, checked_sources, checked_splits, registry, store, journal):
+            if journal:
+                journal.entry(entry, report_entry, snapshot, hit)
             report_entries.append(report_entry)
             if snapshot is not None:
                 manifest_entries.append(DocumentIRManifestEntry(entry.path, snapshot))
         report_entries.sort(key=lambda item: item["path"])
         manifest_entries.sort(key=lambda item: item.path)
 
-        shard: ShardArtifact | None = None
+        if journal:
+            journal.check()
+            journal.stage("selecting")
+        shards = ()
+        index = None
+        identity_hits = 0
+        partition = None
+        if config.identity_index:
+            from mason.data.identity_index import IdentityIndex
+            index = IdentityIndex(config.project.storage_root, config.project.id)
+        analysis = signature_cache = near = None
+        similarity_hits = 0
+        if config.similarity:
+            refs = {item.snapshot.revision_id: item.snapshot for item in manifest_entries}
+            cached = index.lookup_signatures(refs, config.similarity) if index else None
+            analysis, signatures, similarity_hits = similarity.analyze(
+                refs, store, config.similarity, cached=cached, protected=protected)
+            signature_cache = (config.similarity, signatures)
+            if config.similarity.mode == "group":
+                near = analysis
+        if exporter is not None or index or config.views.purposes:
+            formats = {entry.path: _requested_format(entry) for entry in entries}
+            identity_hits, partition = _publish(report_entries, manifest_entries, store, exporter, mode,
+                                     config, checked_sources, checked_splits, partitions,
+                                     index, formats, catalog, near)
         if exporter is not None:
-            _publish(report_entries, manifest_entries, store, exporter, mode,
-                     config, checked_sources, checked_splits, partitions)
-            shard = exporter.finalize(publish_empty=False)
+            if journal:
+                shards = exporter.finalize()
+            else:
+                shard = exporter.finalize(publish_empty=False)
+                shards = (shard,) if shard is not None else ()
             exporter = None
+
+        if journal:
+            journal.check()
+            journal.stage("reporting")
+
+        if config.views.purposes:
+            view_manifests.assess(report_entries, manifest_entries, checked_sources,
+                                  config.views.purposes, store, partition)
+        if config.privacy:
+            paths = filters.safe_paths(report_entries, config.project.id)
+            manifest_entries = sorted(
+                (replace(item, path=paths[item.path]) if item.path in paths else item
+                 for item in manifest_entries), key=lambda item: item.path)
 
         counts = {"discovered": len(report_entries), "accepted": 0, "not_assigned": 0,
                   "rejected": 0, "error": 0, "omitted": 0, "alias": 0}
@@ -941,6 +1071,7 @@ def run_pipeline(
             config_sha256=config.effective_sha256,
             complete=complete,
             documents=tuple(manifest_entries),
+            partition_sha256=partition["sha256"] if partition else None,
             schema_version=mode.manifest_schema,
             pipeline_name=mode.pipeline_name,
             pipeline_version=mode.pipeline_version,
@@ -953,7 +1084,6 @@ def run_pipeline(
         training_manifest: TrainingCorpusManifest | None = None
         training_ref = None
         if config.views.training_corpus_enabled:
-            shards = (shard,) if shard is not None else ()
             training_manifest = TrainingCorpusManifest(
                 project_id=config.project.id,
                 run_id=run_id,
@@ -963,6 +1093,7 @@ def run_pipeline(
                 document_ir_manifest_path="../document_ir/manifest.json",
                 document_ir_manifest_sha256=doc_manifest_sha,
                 shards=shards,
+                partition=partition,
                 splits=split_counts,
                 schema_version=mode.manifest_schema,
                 pipeline_name=mode.pipeline_name,
@@ -975,6 +1106,16 @@ def run_pipeline(
             )
             training_ref = {"path": TRAINING_CORPUS_MANIFEST_REL,
                             "file_sha256": training_sha}
+        similarity_ref = None
+        if analysis is not None:
+            digest = write_json_atomic(run_dir / similarity.REPORT_PATH, analysis)
+            similarity_ref = {"path": similarity.REPORT_PATH, "file_sha256": digest,
+                              "summary": analysis["summary"], "base_schema": mode.report_schema}
+        extra = None
+        if config.views.purposes:
+            extra = view_manifests.publish(run_dir, config.views.purposes, document_manifest,
+                                           doc_manifest_sha, report_entries, partition,
+                                           config.views.training_corpus_enabled)
         documents_bytes = serialize_entries(report_entries)
         documents_sha = write_bytes_atomic(run_dir / DOCUMENTS_REPORT_REL, documents_bytes)
         diagnostics_bytes = serialize_diagnostic_rows(diagnostic_rows(report_entries))
@@ -1004,21 +1145,34 @@ def run_pipeline(
                 },
                 "training_corpus_manifest": training_ref,
             },
-            schema_version=mode.report_schema,
+            purpose_views=extra,
+            similarity=similarity_ref,
+            schema_version=similarity.REPORT_SCHEMA if analysis else mode.report_schema,
             pipeline_name=mode.pipeline_name,
             pipeline_version=mode.pipeline_version,
             extractor_name=mode.extractor_name,
             extractor_version=mode.extractor_version,
         )
         write_run_report(run_dir / RUN_REPORT_REL, report)
+        if journal:
+            journal.check()
+            journal.stage("verifying")
         verified = verify_run(run_dir, config.project.storage_root)
-        return PipelineResult(run_id, run_dir, verified, document_manifest,
-                              training_manifest)
+        if journal:
+            journal.publish(training_manifest, config.views.purposes, similarity_ref)
+            run_dir = journal.final
     except BaseException:
         if exporter is not None:
             exporter.abort()
-        shutil.rmtree(run_dir, ignore_errors=True)
+        if not journal:
+            shutil.rmtree(run_dir, ignore_errors=True)
         raise
+    # The verified directory is the recovery source if the optional index fails.
+    if index:
+        index._commit_verified(verified, report_entries, document_manifest,
+                               signature_cache=signature_cache)
+    return PipelineResult(run_id, run_dir, verified, document_manifest,
+                          training_manifest, identity_hits, similarity_hits)
 
 
 def run_pipeline_yaml(
@@ -1027,8 +1181,11 @@ def run_pipeline_yaml(
     run_id: str,
     sources: Mapping[str, SourceRecord],
     splits: Mapping[str, SplitAssignment] | None = None,
+    resume: bool = False,
+    cancel=None,
     authorized_root: str | Path | None = None,
 ) -> PipelineResult:
     """Carga YAML seguro y ejecuta el recorrido documental completo."""
     config = load_config_yaml(config_path, authorized_root=authorized_root)
-    return run_pipeline(config, run_id=run_id, sources=sources, splits=splits)
+    return run_pipeline(config, run_id=run_id, sources=sources, splits=splits,
+                        resume=resume, cancel=cancel)

@@ -7,7 +7,7 @@ autorizada.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import re
 from typing import Mapping
@@ -19,7 +19,9 @@ from mason.contracts.validation import (
     require_optional_hash,
     require_token,
 )
-from mason.data.privacy import PrivacyPolicy
+from mason.data.splits import SplitPolicy
+from mason.data.similarity import SimilarityPolicy
+from mason.data.privacy import PrivacyPolicy, Review
 from mason.data.quality.profiles import (LanguagePolicy, QualityPolicy,
                                          TechnicalThreshold)
 
@@ -468,6 +470,44 @@ class ViewsConfig:
     document_ir_enabled: bool = True
     training_corpus_enabled: bool = False
     training_output: OutputConfig = OutputConfig()
+    knowledge_enabled: bool = False
+    constitutional_sources_enabled: bool = False
+
+    @property
+    def purposes(self) -> tuple[str, ...]:
+        enabled = (("knowledge", self.knowledge_enabled),
+                   ("constitutional_sources", self.constitutional_sources_enabled))
+        if any(type(flag) is not bool for _, flag in enabled):
+            _error("CONFIG_INVALID", "Expected explicit view flags")
+        return tuple(name for name, flag in enabled if flag)
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionConfig:
+    workers: int = 0
+    segment_records: int = 128
+    timeout_seconds: int = 120
+    memory_mib: int = 1024
+    file_mib: int = 256
+    handles: int = 128
+    segment_bytes: int | None = None
+
+    def __post_init__(self):
+        limits = {"workers": (0, 8), "segment_records": (1, 100000),
+                  "timeout_seconds": (1, 86400), "memory_mib": (128, 65536),
+                  "file_mib": (1, 65536), "handles": (32, 4096)}
+        if self.segment_bytes is not None:
+            limits["segment_bytes"] = (1, 2**63 - 1)
+        for key, (low, high) in limits.items():
+            value = getattr(self, key)
+            if type(value) is not int or not low <= value <= high:
+                _error("CONFIG_INVALID", "Invalid execution limit", key)
+
+    @classmethod
+    def parse(cls, data):
+        from dataclasses import fields
+        _fields(_mapping(data, "execution"), {f.name for f in fields(cls)}, "execution")
+        return cls(**data)
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,6 +524,23 @@ class PipelineConfig:
     quality: QualityPolicy | None = None
     privacy: PrivacyPolicy | None = None
     checkpoints: bool = False
+    identity_index: bool = False
+    split_policy: SplitPolicy | None = None
+    execution: ExecutionConfig | None = None
+    similarity: SimilarityPolicy | None = None
+
+    def __post_init__(self):
+        if self.similarity is not None:
+            if not isinstance(self.similarity, SimilarityPolicy):
+                _error("CONFIG_INVALID", "Expected a similarity policy")
+            if self.similarity.compare_catalog and not (self.split_policy and self.split_policy.catalog_sha256):
+                _error("CONFIG_INVALID", "Approximate exclusions require a protected catalog")
+
+    @property
+    def group_policy(self):
+        # Additional views always need group lineage, even without training.
+        grouped = self.views.purposes or (self.similarity and self.similarity.mode == "group")
+        return self.split_policy or (SplitPolicy() if grouped else None)
 
     def _relative(self, path: Path) -> str:
         return path.relative_to(self.authorized_root).as_posix()
@@ -623,6 +680,20 @@ class PipelineConfig:
                 "output_root": self._relative(self.output_root),
             },
         }
+        for purpose in self.views.purposes:
+            result["data_curation"]["views"][purpose] = {"enabled": True}
+        if self.similarity:
+            result["data_curation"]["similarity"] = {
+                "policy": self.similarity.digest, "parameters": asdict(self.similarity)}
+        if self.execution:
+            execution = asdict(self.execution)
+            if self.execution.segment_bytes is None:
+                del execution["segment_bytes"]
+            result["data_curation"]["execution"] = execution
+        if self.split_policy:
+            result["data_curation"]["split_policy"] = self.split_policy.to_dict()
+        if self.identity_index:
+            result["data_curation"]["identity_index"] = True
         if self.checkpoints:
             result["data_curation"]["checkpoints"] = True
         if self.privacy is not None:
@@ -930,7 +1001,8 @@ def _parse_output(value: object) -> OutputConfig:
 
 def _parse_views(value: object) -> ViewsConfig:
     data = _mapping(value, "data_curation.views")
-    _fields(data, {"document_ir", "training_corpus"}, "data_curation.views")
+    _fields(data, {"document_ir", "training_corpus", "knowledge", "constitutional_sources"},
+            "data_curation.views")
     di = _mapping(data.get("document_ir", {}), "data_curation.views.document_ir")
     _fields(di, {"enabled"}, "data_curation.views.document_ir")
     di_enabled = _bool(di.get("enabled", True), "document_ir.enabled")
@@ -940,7 +1012,13 @@ def _parse_views(value: object) -> ViewsConfig:
     _fields(tc, {"enabled", "output"}, "data_curation.views.training_corpus")
     tc_enabled = _bool(tc.get("enabled", False), "training_corpus.enabled")
     output = _parse_output(tc.get("output", {}))
-    return ViewsConfig(True, tc_enabled, output)
+    def enabled(name):
+        view = _mapping(data.get(name, {}), name)
+        _fields(view, {"enabled"}, name)
+        return _bool(view.get("enabled", False), name + ".enabled")
+
+    return ViewsConfig(True, tc_enabled, output, enabled("knowledge"),
+                       enabled("constitutional_sources"))
 
 
 def _parse_quality(value: object, base: Path, root: Path) -> QualityPolicy:
@@ -1014,7 +1092,7 @@ def _load_config_data(data: object, *, base_dir: str | Path = ".",
                if "exclude" in ks else ())
     dc = _mapping(data["data_curation"], "data_curation")
     _fields(dc, {"ingestion", "extraction", "permissions", "views", "output_root",
-                 "quality", "privacy", "checkpoints"},
+                 "quality", "privacy", "checkpoints", "identity_index", "split_policy", "execution", "similarity"},
             "data_curation", {"views"})
     ingestion = _parse_ingestion(dc.get("ingestion", {}))
     extraction = _parse_extraction(dc.get("extraction", {}))
@@ -1023,13 +1101,29 @@ def _load_config_data(data: object, *, base_dir: str | Path = ".",
     privacy = None
     if "privacy" in dc:
         policy = _mapping(dc["privacy"], "data_curation.privacy")
-        _fields(policy, {"exclude_emails", "exclude_secrets", "allowed_licenses"},
+        _fields(policy, {"exclude_emails", "exclude_secrets", "allowed_licenses",
+                         "actions", "license_mode", "reviews", "withhold_on_flag"},
                 "data_curation.privacy")
         licenses = policy.get("allowed_licenses", [])
         if type(licenses) is not list or ("allowed_licenses" in policy and not licenses):
             _error("CONFIG_INVALID", "allowed_licenses requires a nonempty list")
+        actions = _mapping(policy.get("actions", {}), "privacy.actions")
+        if any(name in actions and key in policy for name, key in
+               (("email", "exclude_emails"), ("secret", "exclude_secrets"))):
+            _error("CONFIG_INVALID", "Use one action per privacy rule")
+        reviews = policy.get("reviews", [])
+        if type(reviews) is not list or len(reviews) > 256:
+            _error("CONFIG_INVALID", "Expected a bounded list of privacy reviews")
+        for item in reviews:
+            fields = {"id", "reviewer", "decision"}
+            _fields(_mapping(item, "review"), fields, "privacy.reviews", fields)
+        withheld = policy.get("withhold_on_flag", [])
+        if type(withheld) is not list:
+            _error("CONFIG_INVALID", "Expected a list of purposes")
         privacy = PrivacyPolicy(policy.get("exclude_emails", True),
-                                policy.get("exclude_secrets", True), tuple(licenses))
+                                policy.get("exclude_secrets", True), tuple(licenses),
+                                policy.get("license_mode"), tuple(sorted(actions.items())),
+                                tuple(Review(**item) for item in reviews), tuple(withheld))
     quality = (_parse_quality(dc["quality"], base, root)
                if "quality" in dc else None)
     if "output_root" in dc:
@@ -1050,7 +1144,11 @@ def _load_config_data(data: object, *, base_dir: str | Path = ".",
         output_root=output_root,
         quality=quality,
         privacy=privacy,
+        similarity=SimilarityPolicy.parse(dc["similarity"]) if "similarity" in dc else None,
+        execution=ExecutionConfig.parse(dc["execution"]) if "execution" in dc else None,
+        split_policy=SplitPolicy.parse(dc["split_policy"]) if "split_policy" in dc else None,
         checkpoints=_bool(dc.get("checkpoints", False), "checkpoints"),
+        identity_index=_bool(dc.get("identity_index", False), "identity_index"),
     )
 
 
