@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 from mason.contracts import ContractError
 from mason.contracts.validation import require_hash, require_id, require_token
@@ -14,6 +15,7 @@ from mason.data.reports.io import (fail, read_json_object, require_artifact_ref,
                                    require_counts, require_mapping,
                                    require_pipeline_identity, require_project_run,
                                    require_rel_path, write_json_atomic)
+from mason.data.splits import SCHEMA as GROUP_SCHEMA, replay
 from mason.data.selection import Partitions, content_key
 from mason.data.sources import SnapshotRef, SnapshotStore
 
@@ -61,7 +63,7 @@ def _validate_identities(schema_version: str, pipeline: dict[str, str],
             fail("INVALID_MANIFEST", "unexpected pipeline identity")
         if extractor != _extractor():
             fail("INVALID_MANIFEST", "unexpected extractor identity")
-    elif schema_version == MULTIFORMAT_MANIFEST_SCHEMA_VERSION:
+    elif schema_version in (MULTIFORMAT_MANIFEST_SCHEMA_VERSION, GROUP_SCHEMA):
         if pipeline != {"name": DOCUMENT_PIPELINE_NAME,
                         "version": DOCUMENT_PIPELINE_VERSION}:
             fail("INVALID_MANIFEST", "unexpected pipeline identity")
@@ -104,14 +106,19 @@ class DocumentIRManifest:
     pipeline_version: str = PIPELINE_VERSION
     extractor_name: str = EXTRACTOR_NAME
     extractor_version: str = EXTRACTOR_VERSION
+    partition_sha256: str | None = None
 
     def __post_init__(self) -> None:
+        if self.schema_version == GROUP_SCHEMA:
+            require_hash(self.partition_sha256, "partition_sha256")
+        elif self.partition_sha256 is not None:
+            fail("INVALID_MANIFEST", "Unexpected partition digest")
         require_id(self.project_id, "project_id")
         require_id(self.run_id, "run_id")
         require_token(self.config_schema_version, "config_schema_version")
         require_hash(self.config_sha256, "config_sha256")
         if self.schema_version not in (MANIFEST_SCHEMA_VERSION,
-                                       MULTIFORMAT_MANIFEST_SCHEMA_VERSION):
+                                       MULTIFORMAT_MANIFEST_SCHEMA_VERSION, GROUP_SCHEMA):
             fail("UNSUPPORTED_SCHEMA_VERSION", "unsupported document_ir manifest schema")
         _validate_identities(
             self.schema_version,
@@ -136,6 +143,7 @@ class DocumentIRManifest:
         complete_docs = sum(not item.snapshot.partial for item in self.documents)
         return {
             "artifact_type": "document_ir",
+            **({"partition_sha256": self.partition_sha256} if self.partition_sha256 else {}),
             "schema_version": self.schema_version,
             "project_id": self.project_id,
             "run_id": self.run_id,
@@ -155,14 +163,16 @@ class DocumentIRManifest:
 
     @classmethod
     def from_dict(cls, value: object) -> "DocumentIRManifest":
+        grouped = isinstance(value, dict) and value.get("schema_version") == GROUP_SCHEMA
         data = require_mapping(value, "document_ir manifest", {
+            *(("partition_sha256",) if grouped else ()),
             "artifact_type", "schema_version", "project_id", "run_id",
             "config_schema_version", "config_sha256", "pipeline", "extractor",
             "complete", "snapshot_store", "documents", "counts",
         })
         if data["artifact_type"] != "document_ir" or data["schema_version"] not in (
-                MANIFEST_SCHEMA_VERSION, MULTIFORMAT_MANIFEST_SCHEMA_VERSION):
-            fail("ARTIFACT_TYPE_MISMATCH", "expected document_ir manifest schema 1.0/1.1")
+                MANIFEST_SCHEMA_VERSION, MULTIFORMAT_MANIFEST_SCHEMA_VERSION, GROUP_SCHEMA):
+            fail("ARTIFACT_TYPE_MISMATCH", "expected document_ir manifest schema 1.0/1.1/1.2")
         schema_version = data["schema_version"]
         project_id, run_id = require_project_run(data, "document_ir")
         config_schema = require_token(data["config_schema_version"], "config_schema_version")
@@ -190,7 +200,7 @@ class DocumentIRManifest:
             fail("INVALID_MANIFEST", "document_ir counts do not match documents")
         return cls(project_id, run_id, config_schema, config_sha, data["complete"], entries,
                    schema_version, pipeline["name"], pipeline["version"],
-                   extractor["name"], extractor["version"])
+                   extractor["name"], extractor["version"], data.get("partition_sha256"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,13 +220,17 @@ class TrainingCorpusManifest:
     extractor_name: str = EXTRACTOR_NAME
     extractor_version: str = EXTRACTOR_VERSION
 
+    partition: dict | None = None
+
     def __post_init__(self) -> None:
+        if (self.schema_version == GROUP_SCHEMA) != (self.partition is not None):
+            fail("INVALID_MANIFEST", "Partition evidence requires schema 1.2")
         require_id(self.project_id, "project_id")
         require_id(self.run_id, "run_id")
         require_token(self.config_schema_version, "config_schema_version")
         require_hash(self.config_sha256, "config_sha256")
         if self.schema_version not in (MANIFEST_SCHEMA_VERSION,
-                                       MULTIFORMAT_MANIFEST_SCHEMA_VERSION):
+                                       MULTIFORMAT_MANIFEST_SCHEMA_VERSION, GROUP_SCHEMA):
             fail("UNSUPPORTED_SCHEMA_VERSION", "unsupported training manifest schema")
         _validate_identities(
             self.schema_version,
@@ -233,6 +247,14 @@ class TrainingCorpusManifest:
             fail("INVALID_MANIFEST", "shards must be a tuple of ShardArtifact")
         if len({item.path for item in self.shards}) != len(self.shards):
             fail("INVALID_MANIFEST", "duplicate shard paths")
+        # Mason segments carry zero-based sequence numbers. Custom filenames
+        # in historical third-party manifests retain their declared order.
+        if len(self.shards) > 1 and all(
+                re.fullmatch(r"corpus-[0-9]{5,}\.jsonl(?:\.gz)?", shard.path)
+                for shard in self.shards):
+            for index, shard in enumerate(self.shards):
+                if not shard.path.startswith(f"corpus-{index:05d}.") or not shard.record_count:
+                    fail("INVALID_MANIFEST", "missing, empty or unordered corpus segment")
         splits = require_counts(self.splits, "splits",
                                 {"train", "validation", "test", "unassigned"})
         if sum(splits.values()) != sum(item.record_count for item in self.shards):
@@ -258,7 +280,7 @@ class TrainingCorpusManifest:
                 "required_status": "allowed",
                 "source_status": "accepted",
             },
-            "split_policy": {
+            "split_policy": self.partition if self.partition is not None else {
                 "assignment": "explicit",
                 "unassigned": "null",
                 "null_is_train": False,
@@ -297,8 +319,8 @@ def _parse_training(data: object) -> TrainingCorpusManifest:
         "document_ir_manifest", "shards", "counts", "splits",
     })
     if data["artifact_type"] != "training_corpus" or data["schema_version"] not in (
-            MANIFEST_SCHEMA_VERSION, MULTIFORMAT_MANIFEST_SCHEMA_VERSION):
-        fail("ARTIFACT_TYPE_MISMATCH", "expected training_corpus manifest schema 1.0/1.1")
+            MANIFEST_SCHEMA_VERSION, MULTIFORMAT_MANIFEST_SCHEMA_VERSION, GROUP_SCHEMA):
+        fail("ARTIFACT_TYPE_MISMATCH", "expected training_corpus manifest schema 1.0/1.1/1.2")
     schema_version = data["schema_version"]
     project_id, run_id = require_project_run(data, "training_corpus")
     config_schema = require_token(data["config_schema_version"], "config_schema_version")
@@ -313,11 +335,21 @@ def _parse_training(data: object) -> TrainingCorpusManifest:
     if authorization != {"required_permission": "training", "required_status": "allowed",
                          "source_status": "accepted"}:
         fail("INVALID_MANIFEST", "unexpected authorization policy")
-    split_policy = require_mapping(data["split_policy"], "split_policy",
-                                   {"assignment", "unassigned", "null_is_train", "automatic_splitting"})
-    if split_policy != {"assignment": "explicit", "unassigned": "null",
-                        "null_is_train": False, "automatic_splitting": False}:
-        fail("INVALID_MANIFEST", "unexpected split policy")
+    partition = None
+    if schema_version == GROUP_SCHEMA:
+        partition = require_mapping(data["split_policy"], "split_policy",
+                                    {"assignment", "null_is_train", "evidence", "sha256"})
+        from mason.contracts import canonical_sha256
+        if (partition["assignment"] not in ("groups-1", "groups-2")
+                or partition["null_is_train"] is not False
+                or partition["sha256"] != canonical_sha256(partition["evidence"])):
+            fail("INVALID_MANIFEST", "Partition evidence mismatch")
+    else:
+        split_policy = require_mapping(data["split_policy"], "split_policy",
+                                       {"assignment", "unassigned", "null_is_train", "automatic_splitting"})
+        if split_policy != {"assignment": "explicit", "unassigned": "null",
+                            "null_is_train": False, "automatic_splitting": False}:
+            fail("INVALID_MANIFEST", "unexpected split policy")
     if type(data["complete"]) is not bool:
         fail("INVALID_MANIFEST", "complete must be bool")
     di = require_artifact_ref(data["document_ir_manifest"], "document_ir_manifest", allow_parent=True)
@@ -342,7 +374,7 @@ def _parse_training(data: object) -> TrainingCorpusManifest:
                                   data["complete"], di["path"], di["file_sha256"],
                                   shards, splits, schema_version,
                                   pipeline["name"], pipeline["version"],
-                                  extractor["name"], extractor["version"])
+                                  extractor["name"], extractor["version"], partition)
 
 
 def load_document_ir_manifest(path: str | Path) -> DocumentIRManifest:
@@ -366,6 +398,10 @@ def write_training_corpus_manifest(path: str | Path, manifest: TrainingCorpusMan
 
 
 def verify_document_ir_manifest(path: str | Path, storage_root: str | Path) -> DocumentIRManifest:
+    return _verify_document_ir(path, storage_root)
+
+
+def _verify_document_ir(path, storage_root, *, inspect=None):
     manifest = load_document_ir_manifest(path)
     store = SnapshotStore(storage_root, project_id=manifest.project_id)
     for entry in manifest.documents:
@@ -374,6 +410,8 @@ def verify_document_ir_manifest(path: str | Path, storage_root: str | Path) -> D
             fail("SNAPSHOT_HASH_MISMATCH", "snapshot does not match manifest reference")
         from mason.data.extractors.pdf_repair import validate_document_repair
         validate_document_repair(document)
+        if inspect is not None:
+            inspect(entry.path, document)
     partial = sum(1 for entry in manifest.documents if entry.snapshot.partial)
     if manifest.complete and partial:
         fail("INVALID_MANIFEST", "complete document_ir manifest cannot include partial snapshots")
@@ -464,11 +502,6 @@ def _check_record_refs(record: dict, refs: dict[str, SnapshotRef], documents: di
             fail("SOURCE_SPAN_MISMATCH", "record text differs from snapshot document")
 
 
-def _load_documents(manifest: DocumentIRManifest, storage_root: str | Path) -> dict[str, object]:
-    store = SnapshotStore(storage_root, project_id=manifest.project_id)
-    return {entry.snapshot.revision_id: store.read(entry.snapshot) for entry in manifest.documents}
-
-
 def _contained(start: Path, root: Path, relative: str, field: str) -> Path:
     resolved_root = root.resolve()
     resolved = (start.resolve() / relative).resolve()
@@ -478,6 +511,11 @@ def _contained(start: Path, root: Path, relative: str, field: str) -> Path:
 
 
 def verify_training_corpus_manifest(path: str | Path, storage_root: str | Path) -> TrainingCorpusManifest:
+    return _verify_training(path, storage_root)
+
+
+def _verify_training(path, storage_root, *, verified_document=None, accepted=None):
+    """Reuse only the linked manifest checked within this verify_run call."""
     manifest_path = Path(path).resolve()
     manifest = load_training_corpus_manifest(manifest_path)
     manifest_dir = manifest_path.parent
@@ -488,7 +526,12 @@ def verify_training_corpus_manifest(path: str | Path, storage_root: str | Path) 
     actual_doc_sha, _ = _file_hash_size(doc_path)
     if actual_doc_sha != manifest.document_ir_manifest_sha256:
         fail("INVALID_MANIFEST", "linked document_ir manifest digest differs")
-    doc_manifest = verify_document_ir_manifest(doc_path, storage_root)
+    if verified_document is None:
+        doc_manifest = verify_document_ir_manifest(doc_path, storage_root)
+    else:
+        checked_path, checked_sha, doc_manifest = verified_document
+        if doc_path != checked_path or actual_doc_sha != checked_sha:
+            fail("INVALID_MANIFEST", "training manifest links a different document_ir manifest")
     if doc_manifest.project_id != manifest.project_id or doc_manifest.run_id != manifest.run_id:
         fail("ARTIFACT_TYPE_MISMATCH", "linked document_ir belongs to another run")
     if (doc_manifest.schema_version, doc_manifest.pipeline_name,
@@ -504,8 +547,12 @@ def verify_training_corpus_manifest(path: str | Path, storage_root: str | Path) 
         fail("INVALID_MANIFEST", "linked manifests have different configuration schemas")
     if manifest.complete and not doc_manifest.complete:
         fail("INVALID_MANIFEST", "complete training manifest requires a complete document_ir run")
+    if manifest.partition and manifest.partition["sha256"] != doc_manifest.partition_sha256:
+        fail("INVALID_MANIFEST", "Linked partition evidence differs")
     refs = _resolution_map(doc_manifest)
-    documents = _load_documents(doc_manifest, storage_root)
+    store = SnapshotStore(storage_root, project_id=manifest.project_id)
+    selected = (replay(manifest.partition, refs, store, storage_root, manifest.project_id)
+                if manifest.partition else None)
     counts = {"train": 0, "validation": 0, "test": 0, "unassigned": 0}
     total_records = 0
     total_text_bytes = 0
@@ -523,7 +570,20 @@ def verify_training_corpus_manifest(path: str | Path, storage_root: str | Path) 
         shard_text_bytes = 0
         try:
             for record in iter_jsonl_records(shard_path, compression=shard.compression):
+                revision = record["source_refs"][0]["revision_id"]
+                documents = {revision: store.read(refs[revision])} if revision in refs else {}
                 _check_record_refs(record, refs, documents)
+                if accepted is not None:
+                    entry = accepted.get(revision)
+                    if entry is None:
+                        fail("INVALID_MANIFEST", "training record does not match accepted entry")
+                    if (record["split"], record["split_group_id"]) != (entry["split"], entry["split_group_id"]):
+                        fail("INVALID_MANIFEST", "training record split differs from report entry")
+                if selected is not None:
+                    decision = selected.get(revision)
+                    if (not decision or decision["split"] != record["split"]
+                            or decision["group"] != record["split_group_id"]):
+                        fail("INVALID_MANIFEST", "Record differs from group decision")
                 if record["text_format"] != shard.text_format:
                     fail("INVALID_RECORD", "record text_format differs from shard")
                 if record["schema_version"] != shard.schema_version:
@@ -551,6 +611,10 @@ def verify_training_corpus_manifest(path: str | Path, storage_root: str | Path) 
         fail("INVALID_MANIFEST", "manifest record counter differs from shards")
     if total_text_bytes != manifest.to_dict()["counts"]["text_bytes"]:
         fail("INVALID_MANIFEST", "manifest text byte counter differs from shards")
+    if accepted is not None and seen_revisions != accepted.keys():
+        fail("INVALID_MANIFEST", "training shards and accepted entries differ")
+    if selected is not None and seen_revisions != set(selected):
+        fail("INVALID_MANIFEST", "Partition selection differs from published revisions")
     if counts != manifest.splits:
         fail("INVALID_MANIFEST", "manifest split counts differ from records")
     return manifest

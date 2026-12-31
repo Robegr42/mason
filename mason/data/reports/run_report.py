@@ -1,7 +1,7 @@
 """Reporte por documento, diagnósticos y resumen de ejecución verificable."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 
@@ -9,20 +9,24 @@ from mason.contracts import ContractError, parse_json_object, sha256_bytes
 from mason.contracts.validation import (require_diagnostic_code, require_hash,
                                         require_id, require_token)
 from mason.data.document import Diagnostic
-from mason.data.exporters import ALLOWED_SPLITS, iter_jsonl_records
+from mason.data.privacy import validate_decisions
+from mason.data.exporters import ALLOWED_SPLITS
 from mason.data.reports.io import (fail, read_json_object, require_artifact_ref,
                                    require_counts, require_mapping,
                                    require_pipeline_identity, require_project_run,
                                    require_rel_path, write_bytes_atomic,
                                    write_json_atomic)
+from mason.data.splits import SCHEMA as GROUP_SCHEMA
+from mason.data import similarity as near
+from .view_manifests import REPORT_SCHEMA as VIEW_SCHEMA, validate_links, verify_views
 from mason.data.reports.manifests import (DOCUMENT_EXTRACTORS,
                                           DOCUMENT_PIPELINE_NAME,
                                           DOCUMENT_PIPELINE_VERSION,
                                           EXTRACTOR_NAME, EXTRACTOR_VERSION,
                                           MULTIFORMAT_MANIFEST_SCHEMA_VERSION,
                                           PIPELINE_NAME, PIPELINE_VERSION,
-                                          verify_document_ir_manifest,
-                                          verify_training_corpus_manifest)
+                                          _verify_document_ir,
+                                          _verify_training)
 
 REPORT_SCHEMA_VERSION = "1.0"
 MULTIFORMAT_REPORT_SCHEMA_VERSION = "1.1"
@@ -85,6 +89,7 @@ def validate_report_entry(value: object) -> dict:
     if type(data["diagnostics"]) is not list:
         fail("INVALID_MANIFEST", "diagnostics must be a list")
     diagnostics = [Diagnostic.from_dict(item).to_dict() for item in data["diagnostics"]]
+    validate_decisions(diagnostics, status, reason)
     if status == "accepted":
         if reason is not None:
             fail("INVALID_MANIFEST", "accepted entry cannot have reason_code")
@@ -247,6 +252,23 @@ def _validate_artifacts(value: object, training_enabled: bool) -> dict:
     }
 
 
+def _similarity_link(value):
+    link = require_mapping(value, "similarity", {"base_schema", "path", "file_sha256", "summary"})
+    if (link["path"] != near.REPORT_PATH or link["base_schema"] not in (
+            REPORT_SCHEMA_VERSION, MULTIFORMAT_REPORT_SCHEMA_VERSION, GROUP_SCHEMA, VIEW_SCHEMA)):
+        fail("INVALID_MANIFEST", "Unexpected similarity link")
+    require_hash(link["file_sha256"], "file_sha256")
+    summary = require_mapping(link["summary"], "similarity summary", {
+        "documents", "possible_pairs", "examined", "saturated_buckets", "truncated_documents",
+        "abstentions", "relations", "catalog_matches"})
+    if type(summary["relations"]) is not dict:
+        fail("INVALID_MANIFEST", "Invalid similarity counts")
+    require_counts(summary["relations"], "relations", set(summary["relations"]))
+    counts = {k: v for k, v in summary.items() if k != "relations"}
+    require_counts(counts, "similarity counts", set(counts))
+    return link
+
+
 @dataclass(frozen=True, slots=True)
 class RunReport:
     project_id: str
@@ -265,7 +287,22 @@ class RunReport:
     extractor_name: str = EXTRACTOR_NAME
     extractor_version: str = EXTRACTOR_VERSION
 
+    purpose_views: dict | None = None
+    similarity: dict | None = None
+
+    @property
+    def base_schema(self):
+        return self.similarity["base_schema"] if self.similarity else self.schema_version
+
+    @property
+    def manifest_schema(self):
+        return GROUP_SCHEMA if self.base_schema == VIEW_SCHEMA else self.base_schema
+
     def _validate_identity(self) -> None:
+        if self.schema_version == VIEW_SCHEMA:
+            validate_links(self.purpose_views, self.training_enabled, self.counts["discovered"])
+        elif self.purpose_views is not None:
+            fail("INVALID_MANIFEST", "Purpose views require run report 1.3")
         if self.schema_version == REPORT_SCHEMA_VERSION:
             if (self.pipeline_name, self.pipeline_version) != (
                     PIPELINE_NAME, PIPELINE_VERSION):
@@ -273,7 +310,7 @@ class RunReport:
             if (self.extractor_name, self.extractor_version) != (
                     EXTRACTOR_NAME, EXTRACTOR_VERSION):
                 fail("INVALID_MANIFEST", "unexpected extractor identity")
-        elif self.schema_version == MULTIFORMAT_REPORT_SCHEMA_VERSION:
+        elif self.schema_version in (MULTIFORMAT_REPORT_SCHEMA_VERSION, GROUP_SCHEMA, VIEW_SCHEMA):
             if (self.pipeline_name, self.pipeline_version) != (
                     DOCUMENT_PIPELINE_NAME, DOCUMENT_PIPELINE_VERSION):
                 fail("INVALID_MANIFEST", "unexpected pipeline identity")
@@ -283,9 +320,16 @@ class RunReport:
             fail("ARTIFACT_TYPE_MISMATCH", "unsupported run report schema")
 
     def to_dict(self) -> dict:
+        if self.schema_version == near.REPORT_SCHEMA:
+            link = _similarity_link(self.similarity)
+            base = replace(self, schema_version=link["base_schema"], similarity=None)
+            return {**base.to_dict(), "schema_version": self.schema_version, "similarity": link}
+        if self.similarity is not None:
+            fail("INVALID_MANIFEST", "Similarity requires run report 1.4")
         self._validate_identity()
         return {
             "artifact_type": "run_report",
+            **({"purpose_views": self.purpose_views} if self.purpose_views else {}),
             "schema_version": self.schema_version,
             "project_id": self.project_id,
             "run_id": self.run_id,
@@ -322,14 +366,21 @@ class RunReport:
 
     @classmethod
     def from_dict(cls, value: object) -> "RunReport":
+        if type(value) is dict and value.get("schema_version") == near.REPORT_SCHEMA:
+            data = dict(value)
+            link = _similarity_link(data.pop("similarity", None))
+            data["schema_version"] = link["base_schema"]
+            return replace(cls.from_dict(data), schema_version=near.REPORT_SCHEMA, similarity=link)
+        extended = isinstance(value, dict) and value.get("schema_version") == VIEW_SCHEMA
         data = require_mapping(value, "run report", {
+            *(("purpose_views",) if extended else ()),
             "artifact_type", "schema_version", "project_id", "run_id",
             "config_schema_version", "config_sha256", "pipeline", "extractor",
             "complete", "views", "counts", "splits", "reasons", "artifacts",
         })
         if data["artifact_type"] != "run_report" or data["schema_version"] not in (
-                REPORT_SCHEMA_VERSION, MULTIFORMAT_REPORT_SCHEMA_VERSION):
-            fail("ARTIFACT_TYPE_MISMATCH", "expected run_report schema 1.0/1.1")
+                REPORT_SCHEMA_VERSION, MULTIFORMAT_REPORT_SCHEMA_VERSION, GROUP_SCHEMA, VIEW_SCHEMA):
+            fail("ARTIFACT_TYPE_MISMATCH", "unsupported run_report schema")
         schema_version = data["schema_version"]
         project_id, run_id = require_project_run(data, "run_report")
         config_schema = require_token(data["config_schema_version"], "config_schema_version")
@@ -370,10 +421,12 @@ class RunReport:
                 fail("INVALID_MANIFEST", "reason counters must be positive")
             reasons[key] = item
         artifacts = _validate_artifacts(data["artifacts"], training_enabled)
+        extra = (validate_links(data["purpose_views"], training_enabled, counts["discovered"])
+                 if extended else None)
         return cls(project_id, run_id, config_schema, config_sha, data["complete"],
                    training_enabled, counts, splits, reasons, artifacts,
                    schema_version, pipeline["name"], pipeline["version"],
-                   extractor["name"], extractor["version"])
+                   extractor["name"], extractor["version"], extra)
 
 
 def load_run_report(path: str | Path) -> RunReport:
@@ -407,12 +460,13 @@ def _check_artifact(run_dir: Path, ref: dict, field: str) -> Path:
     return path
 
 
-def _verify_selection(entries, refs, storage_root, project_id):
+def _verify_selection(entries, refs, storage_root, project_id, *, checked_keys=None):
     """Rebuild the run-local exact index, allowing historical runs without one."""
     from mason.data.selection import content_key
     from mason.data.sources import SnapshotStore
 
-    store = SnapshotStore(storage_root, project_id=project_id)
+    if checked_keys is None:
+        store = SnapshotStore(storage_root, project_id=project_id)
     selected = {}
     duplicates = []
     for row in entries:
@@ -424,7 +478,7 @@ def _verify_selection(entries, refs, storage_root, project_id):
         if len(receipts) != 1 or path not in refs:
             fail("INVALID_MANIFEST", "Invalid content receipt")
         details = receipts[0]["details"]
-        key = content_key(store.read(refs[path]))
+        key = content_key(store.read(refs[path])) if checked_keys is None else checked_keys[path]
         if details.get("policy") != "plain-nfc-1" or details.get("content_sha256") != key:
             fail("INVALID_MANIFEST", "Content identity differs from snapshot")
         if receipts[0]["code"] == "CONTENT_IDENTITY":
@@ -453,13 +507,25 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
     documents_path = _check_artifact(base, artifacts["documents_report"], "documents_report")
     diagnostics_path = _check_artifact(base, artifacts["diagnostics_report"],
                                        "diagnostics_report")
-    doc_manifest = verify_document_ir_manifest(doc_manifest_path, storage_root)
+    from mason.data.selection import content_key
+
+    entries = load_report_entries(documents_path)
+    indexed = any(d["code"] == "INDEX_OCCURRENCE" for row in entries for d in row["diagnostics"])
+    needed = {row["path"] for row in entries if indexed or any(
+        d["code"] in {"CONTENT_IDENTITY", "DUPLICATE_CONTENT"} for d in row["diagnostics"])}
+    keys = {}
+
+    def inspect(path, document):
+        if path in needed:
+            keys[path] = content_key(document)
+
+    doc_manifest = _verify_document_ir(doc_manifest_path, storage_root, inspect=inspect)
     if (doc_manifest.project_id, doc_manifest.run_id) != (report.project_id, report.run_id):
         fail("ARTIFACT_TYPE_MISMATCH", "document_ir manifest belongs to another run")
     if (doc_manifest.schema_version, doc_manifest.pipeline_name,
             doc_manifest.pipeline_version, doc_manifest.extractor_name,
             doc_manifest.extractor_version) != (
-            report.schema_version, report.pipeline_name, report.pipeline_version,
+            report.manifest_schema, report.pipeline_name, report.pipeline_version,
             report.extractor_name, report.extractor_version):
         fail("INVALID_MANIFEST", "document_ir manifest identity differs from run report")
     if doc_manifest.config_sha256 != report.config_sha256:
@@ -468,7 +534,6 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
         fail("INVALID_MANIFEST", "document_ir config schema differs from run")
     if doc_manifest.complete != report.complete:
         fail("INVALID_MANIFEST", "document_ir completion differs from run")
-    entries = load_report_entries(documents_path)
     diagnostics_rows = load_diagnostic_rows(diagnostics_path)
     if diagnostics_rows != diagnostic_rows(entries):
         fail("INVALID_MANIFEST", "diagnostics report differs from document entries")
@@ -505,7 +570,12 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
         actual = tuple(entry[name] for name in SNAPSHOT_FIELDS)
         if actual != expected:
             fail("INVALID_MANIFEST", "report entry differs from document_ir snapshot")
-    _verify_selection(entries, manifest_by_path, storage_root, report.project_id)
+    _verify_selection(entries, manifest_by_path, storage_root, report.project_id, checked_keys=keys)
+    if indexed:
+        from mason.data.identity_index import _verify_occurrences
+        from mason.data.sources import SnapshotStore
+        _verify_occurrences(entries, manifest_by_path,
+                            SnapshotStore(storage_root, project_id=report.project_id), keys)
     profile_paths = [entry for entry in entries
                      if entry["path"] in manifest_by_path and any(
                          diag.get("code", "").startswith("QUALITY_") and
@@ -590,10 +660,16 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
                 if entry["status"] == "accepted"}
     if len(accepted) != counts["accepted"]:
         fail("INVALID_MANIFEST", "duplicate accepted revision in report")
+    if report.base_schema == GROUP_SCHEMA and not report.training_enabled:
+        fail("INVALID_MANIFEST", "Partition evidence requires a training manifest")
+    training = None
     if report.training_enabled:
         training_path = _check_artifact(base, artifacts["training_corpus_manifest"],
                                         "training_corpus_manifest")
-        training = verify_training_corpus_manifest(training_path, storage_root)
+        training = _verify_training(
+            training_path, storage_root, accepted=accepted,
+            verified_document=(doc_manifest_path, artifacts["document_ir_manifest"]["file_sha256"],
+                               doc_manifest))
         if (training.project_id, training.run_id) != (report.project_id, report.run_id):
             fail("ARTIFACT_TYPE_MISMATCH", "training manifest belongs to another run")
         if (training.schema_version, training.pipeline_name,
@@ -612,7 +688,7 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
         if (training.schema_version, training.pipeline_name,
                 training.pipeline_version, training.extractor_name,
                 training.extractor_version) != (
-                report.schema_version, report.pipeline_name, report.pipeline_version,
+                report.manifest_schema, report.pipeline_name, report.pipeline_version,
                 report.extractor_name, report.extractor_version):
             fail("INVALID_MANIFEST", "training manifest identity differs from run report")
         linked_doc = (training_path.parent / training.document_ir_manifest_path).resolve()
@@ -622,19 +698,46 @@ def verify_run(run_dir: str | Path, storage_root: str | Path) -> RunReport:
             fail("INVALID_MANIFEST", "training splits differ from run report")
         if training.to_dict()["counts"]["records"] != counts["accepted"]:
             fail("INVALID_MANIFEST", "training record count differs from accepted entries")
-        seen: set[str] = set()
-        total = 0
-        for shard in training.shards:
-            shard_path = (training_path.parent / shard.path).resolve()
-            for record in iter_jsonl_records(shard_path, compression=shard.compression):
-                revision_id = record["source_refs"][0]["revision_id"]
-                entry = accepted.get(revision_id)
-                if entry is None or revision_id in seen:
-                    fail("INVALID_MANIFEST", "training record does not match accepted entry")
-                if record["split"] != entry["split"] or record["split_group_id"] != entry["split_group_id"]:
-                    fail("INVALID_MANIFEST", "training record split differs from report entry")
-                seen.add(revision_id)
-                total += 1
-        if seen != set(accepted) or total != counts["accepted"]:
-            fail("INVALID_MANIFEST", "training shards and accepted entries differ")
+    if report.purpose_views:
+        verify_views(base, report, doc_manifest, entries, storage_root, training)
+    elif any(d["code"] == "VIEW_ELIGIBILITY" for row in entries for d in row["diagnostics"]):
+        fail("INVALID_MANIFEST", "Purpose receipts without purpose manifests")
+    partition = training.partition if training else (
+        report.purpose_views["partition"] if report.purpose_views else None)
+    grouped = partition and partition["evidence"].get("similarity")
+    if report.similarity:
+        from mason.data.sources import SnapshotStore
+        from mason.contracts import canonical_sha256
+        value = read_json_object(_check_artifact(base, report.similarity, "similarity"))
+        if grouped:
+            # Partition replay already recomputed every score from uncached snapshots.
+            expected_digest = grouped["sha256"]
+        else:
+            engine = near.SimilarityPolicy.parse(value.get("policy"))
+            if engine.mode != "report":
+                fail("INVALID_MANIFEST", "Missing similarity partition evidence")
+            refs = {ref.revision_id: ref for ref in manifest_by_path.values()}
+            store = SnapshotStore(storage_root, project_id=report.project_id)
+            expected_digest = canonical_sha256(near.analyze(refs, store, engine)[0])
+        if (canonical_sha256(value) != expected_digest or
+                value.get("summary") != report.similarity["summary"]):
+            fail("INVALID_MANIFEST", "Similarity report differs from verified inputs")
+    elif grouped:
+        fail("INVALID_MANIFEST", "Missing similarity report")
     return report
+
+
+def query_outcomes(run_dir, storage_root, *, stage=None, path=None, reason=None):
+    """Filter verified outcomes without returning diagnostic text or metadata."""
+    verify_run(run_dir, storage_root)
+    for row in load_report_entries(Path(run_dir) / DOCUMENTS_REPORT_REL):
+        if path is not None and path != row["path"]:
+            continue
+        if reason is not None and reason != row["reason_code"]:
+            continue
+        stages = sorted({d.get("stage", "unknown") for d in row["diagnostics"]
+                         if row["reason_code"] is None or d["code"] == row["reason_code"]})
+        if stage is not None and stage not in stages:
+            continue
+        yield {"path": row["path"], "status": row["status"], "reason": row["reason_code"],
+               "stages": stages, "format": row["format"]}
