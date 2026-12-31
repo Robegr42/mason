@@ -1,4 +1,9 @@
 """Opt-in extraction checkpoints. Decisions and output are never cached."""
+from functools import cache
+from hashlib import sha256
+from pathlib import Path
+import sys
+import zlib
 from importlib.metadata import version, PackageNotFoundError
 
 from mason.contracts import ContractError, canonical_sha256
@@ -14,14 +19,25 @@ def _version(name):
         return None
 
 
+@cache
+def runtime_identity():
+    root = Path(__file__).resolve().parents[2]
+    code = {str(path.relative_to(root)): sha256(path.read_bytes()).hexdigest()
+            for package in ("contracts", "data") for path in (root / package).rglob("*.py")}
+    return {"code": canonical_sha256(code), "python": sys.version,
+            "zlib": zlib.ZLIB_RUNTIME_VERSION,
+            "packages": {name: _version(name) for name in
+                         ("pypdf", "markdown-it-py", "PyYAML", "pypdfium2", "pdfminer.six")}}
+
+
 def checkpoint_path(store, config, source, entry):
     # Repair and fallback depend on external executables or native engines.
     if entry.state != "admissible" or config.extraction.pdf.fallback_backends:
         return None
     key = canonical_sha256({
-        "policy": "local-extraction-1", "config": config.effective_sha256,
+        "policy": "local-extraction-2", "config": config.effective_sha256,
         "source": source.to_dict(), "path": entry.path,
-        "versions": {name: _version(name) for name in ("pypdf", "markdown-it-py")},
+        "versions": runtime_identity(),
     })
     path = store.revisions_dir.parent / "checkpoints" / (key + ".json")
     if path.resolve() != path:

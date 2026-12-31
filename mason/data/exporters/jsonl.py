@@ -195,7 +195,10 @@ def build_text_record(*, document_id: str, text: str, source_refs: list[dict],
 
 
 def encode_text_record(record: object) -> bytes:
-    clean = validate_text_record(record)
+    return _encode_validated(validate_text_record(record))
+
+
+def _encode_validated(clean: dict) -> bytes:
     try:
         text = json.dumps(clean, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         return (text + "\n").encode("utf-8")
@@ -330,9 +333,11 @@ class JsonlExporter:
         if self._raw is None or self._stream is None or self._finished:
             raise RuntimeError("exporter is not open")
         clean = validate_text_record(record)
+        self._write_validated(clean, _encode_validated(clean))
+
+    def _write_validated(self, clean: dict, line: bytes) -> None:
         if clean["schema_version"] != self.schema_version or clean["text_format"] != self.text_format:
             _fail("INVALID_RECORD", "record schema or text_format differs from shard")
-        line = encode_text_record(clean)
         if len(line) > self.max_record_bytes:
             _fail("RECORD_TOO_LARGE", "record exceeds configured byte limit")
         self._stream.write(line)
@@ -445,7 +450,7 @@ def iter_jsonl_records(path: str | Path, *, compression: str | None = None):
                 except ContractError as exc:
                     _fail("INVALID_RECORD", f"line {line_number}: {exc.message}")
                 cleaned = validate_text_record(record)
-                if encode_text_record(cleaned) != line:
+                if _encode_validated(cleaned) != line:
                     _fail("INVALID_RECORD", f"line {line_number} is not canonically encoded")
                 yield cleaned
     except FileNotFoundError:
