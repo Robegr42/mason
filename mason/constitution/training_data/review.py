@@ -53,12 +53,16 @@ def review_candidate(store, *, project_id, task_id, actor_id, review_id, decisio
         return record
 
 
-def review_dataset(store, **kwargs):
+def review_dataset(store, *, project_id, task_id, actor_id, review_id, decision, reason,
+                   applicable, useful, compliant, expected_revision):
     """Review a claimed dataset task using the same explicit human checks."""
-    task, _, _ = store.get_review_task(kwargs['project_id'], kwargs['task_id'])
+    task, _, _ = store.get_review_task(project_id, task_id)
     if task.target_type != 'training_dataset':
         raise PersistenceError('INVALID_TRANSITION','dataset review task required')
-    return review_candidate(store, **kwargs)
+    return review_candidate(store, project_id=project_id, task_id=task_id, actor_id=actor_id,
+                            review_id=review_id, decision=decision, reason=reason,
+                            applicable=applicable, useful=useful, compliant=compliant,
+                            expected_revision=expected_revision)
 
 
 def require_approved(store, connection, project_id, candidate):
